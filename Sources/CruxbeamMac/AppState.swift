@@ -1,0 +1,99 @@
+import AppKit
+import CruxbeamCore
+import Foundation
+import UniformTypeIdentifiers
+
+@MainActor
+final class AppState: ObservableObject {
+    private static let defaultsKey = "cruxbeam_macos_settings_v1"
+
+    @Published var settings: CrosshairSettings {
+        didSet {
+            persist()
+            applyWindowAppearance()
+        }
+    }
+
+    @Published var accessibilityTrusted: Bool = AXIsProcessTrusted()
+    @Published var statusMessage: String = "Add spreadsheet apps with '+' to configure Cruxbeam."
+
+    init() {
+        if let data = UserDefaults.standard.data(forKey: Self.defaultsKey),
+           let decoded = try? JSONDecoder().decode(CrosshairSettings.self, from: data) {
+            self.settings = decoded
+        } else {
+            self.settings = .default
+        }
+        applyWindowAppearance()
+    }
+
+    func persist() {
+        if let data = try? JSONEncoder().encode(settings) {
+            UserDefaults.standard.set(data, forKey: Self.defaultsKey)
+        }
+    }
+
+    func applyWindowAppearance() {
+        switch settings.appearanceMode {
+        case .auto:
+            NSApp?.appearance = nil
+        case .light:
+            NSApp?.appearance = NSAppearance(named: .aqua)
+        case .dark:
+            NSApp?.appearance = NSAppearance(named: .darkAqua)
+        }
+    }
+
+    func refreshAccessibilityStatus() {
+        accessibilityTrusted = AXIsProcessTrusted()
+    }
+
+    func openAccessibilitySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func resetToDefaults() {
+        settings = .default
+        statusMessage = "Defaults restored."
+    }
+
+    func presentAppPicker() {
+        let panel = NSOpenPanel()
+        panel.title = "Select Spreadsheet App(s)"
+        panel.message = "Choose one or more macOS apps (for example, Microsoft Excel or Apple Numbers)."
+        panel.prompt = "Add App"
+        panel.allowedContentTypes = [.application]
+        panel.allowsMultipleSelection = true
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
+
+        guard panel.runModal() == .OK else { return }
+        var addedCount = 0
+        for url in panel.urls {
+            guard let bundle = Bundle(url: url),
+                  let bundleID = bundle.bundleIdentifier,
+                  !bundleID.isEmpty else {
+                continue
+            }
+            let displayName = (bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+                ?? (bundle.object(forInfoDictionaryKey: "CFBundleName") as? String)
+                ?? url.deletingPathExtension().lastPathComponent
+
+            settings.addOrUpdateApp(
+                TrackedApp(
+                    bundleIdentifier: bundleID,
+                    displayName: displayName,
+                    bundlePath: url.path,
+                    isEnabled: true
+                )
+            )
+            addedCount += 1
+        }
+        if addedCount > 0 {
+            statusMessage = addedCount == 1 ? "Added 1 spreadsheet app." : "Added \(addedCount) spreadsheet apps."
+        }
+    }
+}

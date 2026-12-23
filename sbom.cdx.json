@@ -1,0 +1,22 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-12-23T02:39:00Z",
+    "component": {
+      "type": "application",
+      "name": "cruxbeam-macos",
+      "version": "0.1.0",
+      "description": "Zero-dependency native macOS Swift app for highlighting active rows and columns in user-selected spreadsheet apps.",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    }
+  },
+  "components": []
+}

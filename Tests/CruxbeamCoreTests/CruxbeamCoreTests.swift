@@ -1,0 +1,90 @@
+import CoreGraphics
+import CruxbeamCore
+import XCTest
+
+final class CruxbeamCoreTests: XCTestCase {
+    func testTrackedAppAddDeduplicateToggleAndRemove() {
+        var settings = CrosshairSettings.default
+        XCTAssertTrue(settings.trackedApps.isEmpty)
+
+        settings.addOrUpdateApp(.microsoftExcelPreset)
+        settings.addOrUpdateApp(.appleNumbersPreset)
+        XCTAssertEqual(settings.trackedApps.count, 2)
+        // Sorted alphabetically by displayName: Microsoft Excel, Numbers
+        XCTAssertEqual(settings.trackedApps.map(\.displayName), ["Microsoft Excel", "Numbers"])
+        XCTAssertTrue(settings.isTracking(bundleIdentifier: "com.microsoft.Excel"))
+        XCTAssertTrue(settings.isTracking(bundleIdentifier: "com.apple.iWork.Numbers"))
+
+        // Deduplicates case-insensitively by bundle ID
+        settings.addOrUpdateApp(
+            TrackedApp(
+                bundleIdentifier: "COM.MICROSOFT.EXCEL",
+                displayName: "Microsoft Excel",
+                bundlePath: "/Applications/Microsoft Excel.app"
+            )
+        )
+        XCTAssertEqual(settings.trackedApps.count, 2)
+
+        // Toggle off pauses tracking without removing
+        settings.toggleApp(bundleIdentifier: "com.microsoft.Excel")
+        XCTAssertFalse(settings.isTracking(bundleIdentifier: "com.microsoft.Excel"))
+        XCTAssertTrue(settings.isTracking(bundleIdentifier: "com.apple.iWork.Numbers"))
+
+        // Remove deletes app
+        settings.removeApp(bundleIdentifier: "com.microsoft.Excel")
+        XCTAssertEqual(settings.trackedApps.count, 1)
+        XCTAssertEqual(settings.trackedApps.first?.id, "com.apple.iWork.Numbers")
+    }
+
+    func testButtonLabelFormatterAddsSingleActiveTick() {
+        XCTAssertEqual(ButtonLabelFormatter.format("Auto mode", isSelected: true), "✓ Auto mode")
+        XCTAssertEqual(ButtonLabelFormatter.format("✓ Auto mode", isSelected: true), "✓ Auto mode")
+        XCTAssertEqual(ButtonLabelFormatter.format("✓ Auto mode", isSelected: false), "Auto mode")
+    }
+
+    func testHelpCatalogAlphabeticalAndExcludesAboutAndSearchOperators() {
+        let titles = HelpCatalog.topics.map(\.title)
+        let sorted = titles.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        XCTAssertEqual(titles, sorted)
+        XCTAssertFalse(titles.contains("About"))
+        XCTAssertFalse(titles.contains("Insert Search Operator"))
+        XCTAssertFalse(titles.contains("Search Operator & Command Reference"))
+        XCTAssertEqual(titles, [
+            "Features and Usage guide",
+            "Legal & Licenses",
+            "Privacy & Security",
+            "Report a Concern",
+            "Third Party Notices & Consent"
+        ])
+    }
+
+    func testHelpCatalogBooleanSearchIsCaseInsensitive() {
+        XCTAssertEqual(HelpCatalog.search("").count, HelpCatalog.topics.count)
+        let andHit = HelpCatalog.search("excel and numbers")
+        XCTAssertTrue(andHit.contains { $0.id == "features-and-usage" })
+
+        let orHit = HelpCatalog.search("vulnerability or trademark")
+        XCTAssertTrue(orHit.contains { $0.id == "report-a-concern" })
+        XCTAssertTrue(orHit.contains { $0.id == "legal-and-licenses" })
+
+        let notHit = HelpCatalog.search("cruxbeam not privacy")
+        XCTAssertFalse(notHit.contains { $0.id == "privacy-and-security" })
+    }
+
+    func testCrosshairGeometryLeavesActiveCellUnobstructed() {
+        let viewport = CGRect(x: 100, y: 100, width: 800, height: 600)
+        let cell = CGRect(x: 300, y: 250, width: 100, height: 24)
+        let strips = CrosshairGeometry.computeStrips(viewport: viewport, selection: cell)
+        XCTAssertNotNil(strips)
+        XCTAssertEqual(strips?.top, CGRect(x: 300, y: 100, width: 100, height: 150))
+        XCTAssertEqual(strips?.bottom, CGRect(x: 300, y: 274, width: 100, height: 426))
+        XCTAssertEqual(strips?.left, CGRect(x: 100, y: 250, width: 200, height: 24))
+        XCTAssertEqual(strips?.right, CGRect(x: 400, y: 250, width: 500, height: 24))
+    }
+
+    func testCrosshairGeometryReturnsNilOutsideViewport() {
+        let viewport = CGRect(x: 100, y: 100, width: 400, height: 300)
+        let offscreen = CGRect(x: 600, y: 200, width: 80, height: 20)
+        XCTAssertNil(CrosshairGeometry.computeStrips(viewport: viewport, selection: offscreen))
+    }
+}

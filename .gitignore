@@ -1,0 +1,27 @@
+# OS & Editor Metadata
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/
+
+# Swift & Xcode Build Artifacts
+.build/
+.swiftpm/
+DerivedData/
+dist/
+build/
+*.app
+*.dmg
+*.pkg
+*.xcarchive
+*.dSYM
+
+# Secrets & Signing Assets
+.env
+.env.*
+*.p12
+*.p8
+*.pem
+*.mobileprovision
+*.provisionprofile
