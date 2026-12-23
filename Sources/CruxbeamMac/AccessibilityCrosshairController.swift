@@ -14,7 +14,9 @@ final class AccessibilityCrosshairController {
     private var axObserver: AXObserver?
     private var observedPID: pid_t = 0
     private var refreshScheduled = false
+    private var heartbeatTimer: Timer?
     private var lastClickQuartz: CGPoint?
+    private var lastClickTimestamp: CFAbsoluteTime = 0
     private var lastKnownCellQuartz: CGRect?
     private var lastTrackedPID: pid_t = 0
     private var lastCellSize: CGSize = CGSize(width: 96, height: 22)
@@ -33,7 +35,8 @@ final class AccessibilityCrosshairController {
             NSWorkspace.didActivateApplicationNotification,
             NSWorkspace.didDeactivateApplicationNotification,
             NSWorkspace.didHideApplicationNotification,
-            NSWorkspace.didTerminateApplicationNotification
+            NSWorkspace.didTerminateApplicationNotification,
+            NSWorkspace.didLaunchApplicationNotification
         ]
         for name in names {
             let token = nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -44,10 +47,20 @@ final class AccessibilityCrosshairController {
             workspaceObservers.append(token)
         }
 
+        // Lightweight heartbeat catches brand-new spreadsheet windows (e.g. Numbers Template Chooser -> Sheet)
+        // and freshly granted TCC permissions without requiring Cmd+Tab.
+        heartbeatTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.heartbeatTick()
+            }
+        }
+
         reconcileFrontmostApp()
     }
 
     func stop() {
+        heartbeatTimer?.invalidate()
+        heartbeatTimer = nil
         detachAXObserver()
         detachEventMonitors()
         for token in workspaceObservers {
@@ -55,6 +68,30 @@ final class AccessibilityCrosshairController {
         }
         workspaceObservers.removeAll()
         panel.hideOverlay()
+    }
+
+    private func heartbeatTick() {
+        let axTrusted = AXIsProcessTrusted()
+        let scTrusted = CGPreflightScreenCaptureAccess()
+        if appState.accessibilityTrusted != axTrusted {
+            appState.accessibilityTrusted = axTrusted
+        }
+        if appState.screenCaptureTrusted != scTrusted {
+            appState.screenCaptureTrusted = scTrusted
+        }
+
+        guard appState.settings.enabled,
+              let front = NSWorkspace.shared.frontmostApplication,
+              appState.settings.isTracking(bundleIdentifier: front.bundleIdentifier),
+              axTrusted else {
+            return
+        }
+
+        if observedPID != front.processIdentifier || eventMonitors.isEmpty {
+            reconcileFrontmostApp()
+        } else if !panel.isVisible {
+            scheduleRefresh()
+        }
     }
 
     private func reconcileFrontmostApp() {
@@ -118,6 +155,8 @@ final class AccessibilityCrosshairController {
             kAXSelectedChildrenChangedNotification as CFString,
             kAXSelectedRowsChangedNotification as CFString,
             kAXFocusedWindowChangedNotification as CFString,
+            kAXMainWindowChangedNotification as CFString,
+            kAXWindowCreatedNotification as CFString,
             kAXWindowMovedNotification as CFString,
             kAXWindowResizedNotification as CFString
         ]
@@ -151,14 +190,22 @@ final class AccessibilityCrosshairController {
                 if let primaryHeight = NSScreen.screens.first?.frame.height,
                    let front = NSWorkspace.shared.frontmostApplication {
                     if eventType == .leftMouseDown || eventType == .leftMouseUp {
+                        // CRITICAL: Invalidate previous persisted cell on every mouse click so
+                        // Excel immediately moves the crosshair to the newly clicked cell/column!
+                        self.lastKnownCellQuartz = nil
                         self.lastClickQuartz = CoordinateConverter.cocoaPointToQuartz(
                             mouseCocoa,
                             primaryScreenHeight: primaryHeight
                         )
+                        self.lastClickTimestamp = CFAbsoluteTimeGetCurrent()
                         self.lastTrackedPID = front.processIdentifier
+                        // Schedule an extra follow-up tick after mouseUp so Numbers/Excel AX selection settles
+                        if eventType == .leftMouseUp {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+                                self?.scheduleRefresh()
+                            }
+                        }
                     } else if eventType == .keyDown, self.lastTrackedPID == front.processIdentifier {
-                        // Advance persisted cell box on Enter/Return/Tab/Arrow keys so Excel
-                        // keeps the crosshair locked cleanly even after inline-editor teardown.
                         let dx: CGFloat
                         let dy: CGFloat
                         switch keyCode {
@@ -271,7 +318,11 @@ final class AccessibilityCrosshairController {
         // Strategy C: Focused element itself if it is cell-sized (e.g., Excel inline cell editor)
         if let focused, let focusedRect = copyRect(focused),
            CrosshairGeometry.isCellLikeSelection(focusedRect, within: viewportRect) {
-            return (viewportRect, focusedRect)
+            // If user just clicked elsewhere (< 0.5s ago), ignore a stale inline editor rect far from the click
+            let clickFresh = (CFAbsoluteTimeGetCurrent() - lastClickTimestamp) < 0.5
+            if !clickFresh || lastClickQuartz == nil || focusedRect.insetBy(dx: -24, dy: -24).contains(lastClickQuartz!) {
+                return (viewportRect, focusedRect)
+            }
         }
 
         // Strategy D: Direct AX hit-test at last click position
@@ -291,7 +342,8 @@ final class AccessibilityCrosshairController {
             }
         }
 
-        // Strategy E: Persisted cell box (keeps crosshair alive in Excel after pressing Enter!)
+        // Strategy E: Persisted cell box (for Enter/Arrow steps after inline editor closes;
+        // cleared immediately on any mouse click so clicks always advance to Strategy F!)
         if let known = lastKnownCellQuartz, lastTrackedPID == pid {
             let clamped = viewportRect.intersection(known)
             if !clamped.isNull, !clamped.isEmpty,
@@ -327,7 +379,6 @@ final class AccessibilityCrosshairController {
                 guard let el = current else { break }
                 let role = copyStringAttribute(el, kAXRoleAttribute as CFString) ?? ""
                 if preferredRoles.contains(role), let rect = copyRect(el), rect.width > 180, rect.height > 120 {
-                    // For Excel, ensure viewport starts below the Ribbon + Formula Bar if AXLayoutArea includes it
                     if bundleID.caseInsensitiveCompare("com.microsoft.Excel") == .orderedSame,
                        let win = window, let winRect = copyRect(win) {
                         let minGridTop = winRect.origin.y + min(190, winRect.height * 0.28)
