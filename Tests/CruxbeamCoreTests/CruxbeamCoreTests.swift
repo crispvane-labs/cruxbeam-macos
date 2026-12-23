@@ -10,9 +10,10 @@ final class CruxbeamCoreTests: XCTestCase {
         settings.addOrUpdateApp(.microsoftExcelPreset)
         settings.addOrUpdateApp(.appleNumbersPreset)
         XCTAssertEqual(settings.trackedApps.count, 2)
-        // Sorted alphabetically by displayName: Microsoft Excel, Numbers
         XCTAssertEqual(settings.trackedApps.map(\.displayName), ["Microsoft Excel", "Numbers"])
         XCTAssertTrue(settings.isTracking(bundleIdentifier: "com.microsoft.Excel"))
+        XCTAssertTrue(settings.isTracking(bundleIdentifier: "com.apple.Numbers"))
+        // Alias compatibility for older macOS Numbers bundle ID
         XCTAssertTrue(settings.isTracking(bundleIdentifier: "com.apple.iWork.Numbers"))
 
         // Deduplicates case-insensitively by bundle ID
@@ -28,12 +29,47 @@ final class CruxbeamCoreTests: XCTestCase {
         // Toggle off pauses tracking without removing
         settings.toggleApp(bundleIdentifier: "com.microsoft.Excel")
         XCTAssertFalse(settings.isTracking(bundleIdentifier: "com.microsoft.Excel"))
-        XCTAssertTrue(settings.isTracking(bundleIdentifier: "com.apple.iWork.Numbers"))
+        XCTAssertTrue(settings.isTracking(bundleIdentifier: "com.apple.Numbers"))
 
         // Remove deletes app
         settings.removeApp(bundleIdentifier: "com.microsoft.Excel")
         XCTAssertEqual(settings.trackedApps.count, 1)
-        XCTAssertEqual(settings.trackedApps.first?.id, "com.apple.iWork.Numbers")
+        XCTAssertEqual(settings.trackedApps.first?.id, "com.apple.Numbers")
+    }
+
+    func testNonSpreadsheetAppsNeverActivateEvenWhenAddedInAppPicker() {
+        var settings = CrosshairSettings.default
+        let safari = TrackedApp(
+            bundleIdentifier: "com.apple.Safari",
+            displayName: "Safari",
+            bundlePath: "/Applications/Safari.app",
+            isEnabled: true
+        )
+        let word = TrackedApp(
+            bundleIdentifier: "com.microsoft.Word",
+            displayName: "Microsoft Word",
+            bundlePath: "/Applications/Microsoft Word.app",
+            isEnabled: true
+        )
+        settings.addOrUpdateApp(safari)
+        settings.addOrUpdateApp(word)
+        settings.addOrUpdateApp(.microsoftExcelPreset)
+
+        // Non-spreadsheet apps are forced inactive and can never be toggled active
+        XCTAssertFalse(settings.isTracking(bundleIdentifier: "com.apple.Safari"))
+        XCTAssertFalse(settings.isTracking(bundleIdentifier: "com.microsoft.Word"))
+        settings.toggleApp(bundleIdentifier: "com.apple.Safari")
+        XCTAssertFalse(settings.isTracking(bundleIdentifier: "com.apple.Safari"))
+
+        // Even if decoded from tampered JSON with isEnabled: true, runtime tracking rejects non-spreadsheets
+        let tampered = CrosshairSettings(
+            enabled: true,
+            highlightStyle: .blackHighlightWhiteText,
+            appearanceMode: .auto,
+            trackedApps: [safari, .microsoftExcelPreset]
+        )
+        XCTAssertFalse(tampered.isTracking(bundleIdentifier: "com.apple.Safari"))
+        XCTAssertTrue(tampered.isTracking(bundleIdentifier: "com.microsoft.Excel"))
     }
 
     func testButtonLabelFormatterAddsSingleActiveTick() {
@@ -133,41 +169,128 @@ final class CruxbeamCoreTests: XCTestCase {
         XCTAssertNil(CrosshairGeometry.clickAnchorCell(at: CGPoint(x: 10, y: 10), within: viewport))
     }
 
-    func testSpreadsheetWindowPolicyBlocksGalleriesChoosersAndDialogs() {
+    func testSpreadsheetWindowPolicyBlocksGalleriesChoosersNonCalcAndDialogs() {
         XCTAssertFalse(SpreadsheetWindowPolicy.isSpreadsheetDocumentWindow(title: "Microsoft Excel", subrole: "AXStandardWindow"))
         XCTAssertFalse(SpreadsheetWindowPolicy.isSpreadsheetDocumentWindow(title: "Template Chooser", subrole: "AXStandardWindow"))
         XCTAssertFalse(SpreadsheetWindowPolicy.isSpreadsheetDocumentWindow(title: "Choose a Template", subrole: "AXDialog"))
+        XCTAssertFalse(SpreadsheetWindowPolicy.isSpreadsheetDocumentWindow(title: "Colours", subrole: "AXFloatingWindow"))
+        XCTAssertFalse(SpreadsheetWindowPolicy.isSpreadsheetDocumentWindow(title: "Untitled 1 — LibreOffice Writer", subrole: "AXStandardWindow"))
         XCTAssertFalse(SpreadsheetWindowPolicy.isSpreadsheetDocumentWindow(title: "Book1", subrole: "AXDialog"))
 
-        // Custom-toolbar document windows in Excel & Numbers may expose empty title or AXUnknown subrole
         XCTAssertTrue(SpreadsheetWindowPolicy.isSpreadsheetDocumentWindow(title: "", subrole: "AXUnknown"))
         XCTAssertTrue(SpreadsheetWindowPolicy.isSpreadsheetDocumentWindow(title: "Book1", subrole: "AXStandardWindow"))
-        XCTAssertTrue(SpreadsheetWindowPolicy.isSpreadsheetDocumentWindow(title: "Untitled", subrole: "AXUnknown"))
+        XCTAssertTrue(SpreadsheetWindowPolicy.isSpreadsheetDocumentWindow(title: "Untitled", subrole: "AXStandardWindow"))
         XCTAssertTrue(SpreadsheetWindowPolicy.isSpreadsheetDocumentWindow(title: "Budget 2026.xlsx", subrole: "AXStandardWindow"))
 
         XCTAssertFalse(SpreadsheetWindowPolicy.isAllowedFocusedRole("AXButton"))
         XCTAssertFalse(SpreadsheetWindowPolicy.isAllowedFocusedRole("AXList"))
         XCTAssertTrue(SpreadsheetWindowPolicy.isAllowedFocusedRole("AXCell"))
         XCTAssertTrue(SpreadsheetWindowPolicy.isAllowedFocusedRole("AXLayoutArea"))
+        XCTAssertTrue(SpreadsheetWindowPolicy.isAllowedFocusedRole("AXScrollArea"))
     }
 
-    func testWindowInteractionStateProtectsFocusClickAndResetsOnStaleSwitchOrNewBlankWindow() {
+    func testSingleForegroundAppAndSingleWindowExclusivityWithSelectionSnapshot() {
         var state = WindowInteractionState()
-        XCTAssertFalse(state.canRender(forPID: 1001))
+        let excelPID: Int32 = 1001
+        let numbersPID: Int32 = 2002
 
-        // Focus-activating click at t = 10.0s is NOT wiped by async activation arriving at t = 10.1s
-        state.recordUserClick(pid: 1001, windowToken: 500, timestamp: 10.0)
-        state.resetForAppOrWindowChange(now: 10.1)
-        XCTAssertTrue(state.canRender(forPID: 1001))
+        // Brand-new blank Excel workbook opens at initial snapshot "excel:A1" -> must NOT highlight yet
+        state.activateForegroundApp(pid: excelPID, now: 10.0)
+        XCTAssertFalse(state.observeSelectionSnapshot(signature: "excel:A1", forPID: excelPID, windowToken: 500, now: 10.0))
+        XCTAssertFalse(state.canRender(forPID: excelPID, windowToken: 500))
 
-        // Opening a brand-new blank window (token 501) later at t = 15.0s resets interaction cleanly
-        state.reconcileWindowToken(501, forPID: 1001, now: 15.0)
-        XCTAssertFalse(state.canRender(forPID: 1001))
+        // User moves selection to E14 -> unlocks rendering strictly on (excelPID, windowToken 500)
+        XCTAssertTrue(state.observeSelectionSnapshot(signature: "excel:E14", forPID: excelPID, windowToken: 500, now: 11.0))
+        XCTAssertTrue(state.canRender(forPID: excelPID, windowToken: 500))
+        // A second workbook window (501) in the same app is NOT active
+        XCTAssertFalse(state.canRender(forPID: excelPID, windowToken: 501))
+        // Background Numbers app (2002) is NOT active
+        XCTAssertFalse(state.canRender(forPID: numbersPID, windowToken: 600))
 
-        // Clicking inside the new window re-enables rendering, and app switch after 2s resets cleanly
-        state.recordUserClick(pid: 1001, windowToken: 501, timestamp: 16.0)
-        XCTAssertTrue(state.canRender(forPID: 1001))
-        state.resetForAppOrWindowChange(now: 18.0)
-        XCTAssertFalse(state.canRender(forPID: 1001))
+        // User brings Numbers to foreground (blank new window 600) -> Excel loses active ownership immediately
+        state.activateForegroundApp(pid: numbersPID, now: 14.0)
+        XCTAssertFalse(state.canRender(forPID: excelPID, windowToken: 500))
+        XCTAssertFalse(state.observeSelectionSnapshot(signature: "none", forPID: numbersPID, windowToken: 600, now: 14.0))
+        XCTAssertFalse(state.canRender(forPID: numbersPID, windowToken: 600))
+
+        // Clicking cell D10 in Numbers activates Numbers window 600 exclusively
+        state.recordUserClick(pid: numbersPID, windowToken: 600, timestamp: 15.0)
+        XCTAssertTrue(state.canRender(forPID: numbersPID, windowToken: 600))
+        XCTAssertFalse(state.canRender(forPID: excelPID, windowToken: 500))
+
+        // Cmd+Tab back to Excel window 500 restores Excel window 500 while disabling Numbers
+        state.activateForegroundApp(pid: excelPID, now: 20.0)
+        XCTAssertFalse(state.canRender(forPID: numbersPID, windowToken: 600))
+        XCTAssertTrue(state.observeSelectionSnapshot(signature: "excel:E14", forPID: excelPID, windowToken: 500, now: 20.0))
+        XCTAssertTrue(state.canRender(forPID: excelPID, windowToken: 500))
+
+        // Opening a brand-new blank Excel workbook (window 502) stays clean until user interacts
+        XCTAssertFalse(state.observeSelectionSnapshot(signature: "excel:A1", forPID: excelPID, windowToken: 502, now: 22.0))
+        XCTAssertFalse(state.canRender(forPID: excelPID, windowToken: 502))
+    }
+
+    func testExcelGridDetectorFindsExactActiveColumnAndRowFromRetinaHeaderBars() throws {
+        // Build a synthetic 2x Retina Excel container image: 800x500 px = 400x250 pt
+        let imgW = 800
+        let imgH = 500
+        var pixels = [UInt8](repeating: 255, count: imgW * imgH * 4)
+
+        // Paint dark-mode header bars (top 46px = 23pt, left 58px = 29pt) dark grey RGB(38, 38, 38)
+        for y in 0..<46 {
+            for x in 0..<imgW {
+                let o = (y * imgW + x) * 4
+                pixels[o] = 38; pixels[o + 1] = 38; pixels[o + 2] = 38; pixels[o + 3] = 255
+            }
+        }
+        for y in 46..<imgH {
+            for x in 0..<58 {
+                let o = (y * imgW + x) * 4
+                pixels[o] = 38; pixels[o + 1] = 38; pixels[o + 2] = 38; pixels[o + 3] = 255
+            }
+        }
+
+        // Paint Excel active column underline at y = 44..45 px, x = 300..439 px (150..220 pt -> width 70 pt)
+        for y in 44...45 {
+            for x in 300...439 {
+                let o = (y * imgW + x) * 4
+                pixels[o] = 71; pixels[o + 1] = 130; pixels[o + 2] = 96; pixels[o + 3] = 255
+            }
+        }
+
+        // Paint Excel active row bar at x = 56..57 px, y = 240..279 px (120..140 pt -> height 20 pt)
+        for y in 240...279 {
+            for x in 56...57 {
+                let o = (y * imgW + x) * 4
+                pixels[o] = 71; pixels[o + 1] = 130; pixels[o + 2] = 96; pixels[o + 3] = 255
+            }
+        }
+
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        let ctx = try XCTUnwrap(
+            CGContext(
+                data: &pixels,
+                width: imgW,
+                height: imgH,
+                bitsPerComponent: 8,
+                bytesPerRow: imgW * 4,
+                space: colorSpace,
+                bitmapInfo: bitmapInfo
+            )
+        )
+        let cgImg = try XCTUnwrap(ctx.makeImage())
+
+        let detected = try XCTUnwrap(
+            ExcelGridDetector.detectActiveGridAndCell(
+                in: cgImg,
+                containerSizePt: CGSize(width: 400, height: 250)
+            )
+        )
+        XCTAssertEqual(detected.gridOriginPt.x, 29.0, accuracy: 0.5)
+        XCTAssertEqual(detected.gridOriginPt.y, 23.0, accuracy: 0.5)
+        XCTAssertEqual(detected.cellRectPt.origin.x, 150.0, accuracy: 0.5)
+        XCTAssertEqual(detected.cellRectPt.origin.y, 120.0, accuracy: 0.5)
+        XCTAssertEqual(detected.cellRectPt.width, 70.0, accuracy: 0.5)
+        XCTAssertEqual(detected.cellRectPt.height, 20.0, accuracy: 0.5)
     }
 }

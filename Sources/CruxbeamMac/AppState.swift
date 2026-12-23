@@ -17,8 +17,9 @@ final class AppState: ObservableObject {
 
     @Published var accessibilityTrusted: Bool = AXIsProcessTrusted()
     @Published var screenCaptureTrusted: Bool = CGPreflightScreenCaptureAccess()
-    @Published var statusMessage: String = "Add spreadsheet apps with '+' to configure Cruxbeam."
-    @Published var diagnosticLine: String = "Ready — switch to an added spreadsheet app and click a cell."
+    @Published var activeForegroundBundleID: String? = nil
+    @Published var statusMessage: String = "Active in one foreground spreadsheet app and one active spreadsheet at a time."
+    @Published var diagnosticLine: String = "Ready — switch to an added spreadsheet app and select a cell."
 
     init() {
         if let data = UserDefaults.standard.data(forKey: Self.defaultsKey),
@@ -61,7 +62,6 @@ final class AppState: ObservableObject {
     }
 
     func openAccessibilitySettings() {
-        // Trigger native macOS TCC prompt so Cruxbeam.app is registered in Privacy & Security -> Accessibility
         let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
@@ -93,10 +93,21 @@ final class AppState: ObservableObject {
         }
     }
 
+    func isCurrentlyForegroundActive(_ app: TrackedApp) -> Bool {
+        guard let fg = activeForegroundBundleID, app.isEnabled, app.isSupportedSpreadsheet else {
+            return false
+        }
+        if app.id.caseInsensitiveCompare(fg) == .orderedSame {
+            return true
+        }
+        return SpreadsheetAppCatalog.isAppleNumbers(bundleIdentifier: app.id)
+            && SpreadsheetAppCatalog.isAppleNumbers(bundleIdentifier: fg)
+    }
+
     func presentAppPicker() {
         let panel = NSOpenPanel()
         panel.title = "Select Spreadsheet App(s)"
-        panel.message = "Choose one or more macOS apps (for example, Microsoft Excel or Apple Numbers)."
+        panel.message = "Choose one or more macOS spreadsheet apps (such as Microsoft Excel or Apple Numbers). Non-spreadsheet apps remain inactive."
         panel.prompt = "Add App"
         panel.allowedContentTypes = [.application]
         panel.allowsMultipleSelection = true
@@ -105,7 +116,8 @@ final class AppState: ObservableObject {
         panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
 
         guard panel.runModal() == .OK else { return }
-        var addedCount = 0
+        var addedSpreadsheets = 0
+        var ignoredNonSpreadsheets = 0
         for url in panel.urls {
             guard let bundle = Bundle(url: url),
                   let bundleID = bundle.bundleIdentifier,
@@ -116,18 +128,27 @@ final class AppState: ObservableObject {
                 ?? (bundle.object(forInfoDictionaryKey: "CFBundleName") as? String)
                 ?? url.deletingPathExtension().lastPathComponent
 
+            let isSpreadsheet = SpreadsheetAppCatalog.isSupportedSpreadsheetApp(bundleIdentifier: bundleID)
             settings.addOrUpdateApp(
                 TrackedApp(
                     bundleIdentifier: bundleID,
                     displayName: displayName,
                     bundlePath: url.path,
-                    isEnabled: true
+                    isEnabled: isSpreadsheet
                 )
             )
-            addedCount += 1
+            if isSpreadsheet {
+                addedSpreadsheets += 1
+            } else {
+                ignoredNonSpreadsheets += 1
+            }
         }
-        if addedCount > 0 {
-            statusMessage = addedCount == 1 ? "Added 1 spreadsheet app." : "Added \(addedCount) spreadsheet apps."
+        if ignoredNonSpreadsheets > 0 {
+            statusMessage = "Added \(addedSpreadsheets) spreadsheet app(s); \(ignoredNonSpreadsheets) non-spreadsheet app(s) kept inactive."
+        } else if addedSpreadsheets > 0 {
+            statusMessage = addedSpreadsheets == 1
+                ? "Added 1 spreadsheet app (active only when in foreground)."
+                : "Added \(addedSpreadsheets) spreadsheet apps (only 1 foreground app active at a time)."
         }
     }
 }

@@ -39,7 +39,7 @@ struct SettingsView: View {
             Text("Cruxbeam")
                 .font(.system(size: 22, weight: .bold))
                 .foregroundStyle(textColor)
-            Text("Crosshair Highlighter for macOS Spreadsheet Apps")
+            Text("Active in One Foreground Spreadsheet App & Single Active Spreadsheet Only")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(textColor)
         }
@@ -70,7 +70,7 @@ struct SettingsView: View {
             }
 
             if appState.settings.trackedApps.isEmpty {
-                Text("No apps added yet. Click '+ Add App' to choose Microsoft Excel, Apple Numbers, or any other spreadsheet app.")
+                Text("No apps added yet. Click '+ Add App' to choose Microsoft Excel or Apple Numbers. Cruxbeam activates strictly in one foreground spreadsheet app and one active spreadsheet at a time.")
                     .font(.system(size: 12))
                     .foregroundStyle(textColor)
                     .padding(12)
@@ -90,17 +90,27 @@ struct SettingsView: View {
                                 Text(app.displayName)
                                     .font(.system(size: 13, weight: .semibold))
                                     .foregroundStyle(textColor)
-                                Text(app.id)
+                                Text(roleSubtitle(for: app))
                                     .font(.system(size: 11))
                                     .foregroundStyle(textColor)
                             }
                             Spacer()
-                            MonochromeButton(
-                                title: app.isEnabled ? "Active" : "Paused",
-                                isSelected: app.isEnabled,
-                                fullWidth: false
-                            ) {
-                                appState.settings.toggleApp(bundleIdentifier: app.id)
+                            if app.isSupportedSpreadsheet {
+                                MonochromeButton(
+                                    title: app.isEnabled ? "Enabled" : "Paused",
+                                    isSelected: app.isEnabled,
+                                    fullWidth: false
+                                ) {
+                                    appState.settings.toggleApp(bundleIdentifier: app.id)
+                                }
+                            } else {
+                                MonochromeButton(
+                                    title: "Inactive",
+                                    isSelected: false,
+                                    fullWidth: false
+                                ) {
+                                    appState.statusMessage = "\(app.displayName) is not a spreadsheet app and cannot be activated."
+                                }
                             }
                             MonochromeButton(
                                 title: "Remove",
@@ -119,6 +129,19 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+
+    private func roleSubtitle(for app: TrackedApp) -> String {
+        guard app.isSupportedSpreadsheet else {
+            return "\(app.id) • Non-spreadsheet (never active)"
+        }
+        guard app.isEnabled else {
+            return "\(app.id) • Paused"
+        }
+        if appState.isCurrentlyForegroundActive(app) {
+            return "\(app.id) • Active in Foreground"
+        }
+        return "\(app.id) • Standby (activates in foreground)"
     }
 
     private var highlightStyleSection: some View {
