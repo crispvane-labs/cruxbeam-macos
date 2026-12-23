@@ -104,7 +104,7 @@ if [[ "$ADHOC_ONLY" -eq 0 ]] && command -v security >/dev/null 2>&1; then
 fi
 
 if [[ -n "$SIGN_HASH" ]]; then
-  codesign --force --deep --options runtime --sign "$SIGN_HASH" "$STAGE_APP"
+  codesign --force --deep --options runtime --timestamp --sign "$SIGN_HASH" "$STAGE_APP"
 else
   codesign --force --deep --options runtime --sign - "$STAGE_APP"
 fi

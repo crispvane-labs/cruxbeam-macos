@@ -25,5 +25,6 @@
 
 ## 3. Build, Test & Installer Pipeline (4-Way Cross-AI Audited)
 - Unit tests: `swift test --disable-sandbox` (`CruxbeamCoreTests`).
-- App bundle build: `./scripts/build_app.sh` (explicit `--arch arm64`, `strip -S`, `actool` check, `NSAccessibilityUsageDescription` + `NSScreenCaptureUsageDescription`, Hardened Runtime).
+- App bundle build: `./scripts/build_app.sh` (explicit `--arch arm64`, `strip -S`, `actool` check, `NSAccessibilityUsageDescription` + `NSScreenCaptureUsageDescription`, Hardened Runtime + `--timestamp` for Developer ID).
 - Installer DMG build: `./scripts/create_installer_dmg.sh` (`--adhoc` enforces `scan_for_pii.sh`, uses `diskutil image` with `hdiutil` APFS fallback, read-only mount + codesign verification, and basename-only `.sha256`).
+- Apple Notarization & Stapling: `./scripts/notarize_dmg.sh --profile cruxbeam-notary` (`xcrun notarytool submit --wait`, `xcrun stapler staple` + `validate` on both `.app` and `.dmg`, `spctl -a -vvv -t exec`, and refreshed basename-only `.sha256`).

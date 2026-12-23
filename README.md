@@ -16,6 +16,7 @@
 swift test --disable-sandbox
 ./scripts/build_app.sh
 ./scripts/create_installer_dmg.sh --adhoc
+./scripts/notarize_dmg.sh --profile cruxbeam-notary
 ```
 
 ## Non-Affiliation
