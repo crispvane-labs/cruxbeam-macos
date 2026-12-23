@@ -169,9 +169,9 @@ struct SettingsView: View {
                     appState.openAccessibilitySettings()
                 }
             }
-            if appState.settings.highlightStyle != .systemLightBlue && !appState.screenCaptureTrusted {
+            if !appState.screenCaptureTrusted {
                 MonochromeButton(
-                    title: "Grant Screen Recording (Black/White Text)",
+                    title: "Grant Screen Recording",
                     isSelected: false
                 ) {
                     appState.openScreenRecordingSettings()
@@ -180,7 +180,7 @@ struct SettingsView: View {
             MonochromeButton(title: "Reset to Defaults", isSelected: false) {
                 appState.resetToDefaults()
             }
-            Text("Accessibility: \(appState.accessibilityTrusted ? "Granted ✓" : "Required") | Screen Recording: \(appState.screenCaptureTrusted ? "Granted ✓" : "Needed for Black/White Text")")
+            Text("Accessibility: \(appState.accessibilityTrusted ? "Granted ✓" : "Required") | Screen Recording: \(appState.screenCaptureTrusted ? "Granted ✓" : "Required")")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(textColor)
             Text("Global Shortcut: Option+Shift+C")
