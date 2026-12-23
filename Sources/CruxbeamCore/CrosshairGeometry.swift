@@ -57,6 +57,45 @@ public enum CrosshairGeometry {
         return CrosshairStrips(top: top, bottom: bottom, left: left, right: right)
     }
 
+    /// Computes the union bounding box of one or more valid positive rects.
+    public static func unionRects(_ rects: [CGRect]) -> CGRect? {
+        var result: CGRect?
+        for r in rects where r.width > 0 && r.height > 0 {
+            result = result.map { $0.union(r) } ?? r
+        }
+        return result
+    }
+
+    /// Computes the active cell intersection from selected row and column rects (AXTable).
+    public static func intersectRowAndColumn(row: CGRect, column: CGRect) -> CGRect? {
+        let hit = row.intersection(column)
+        guard !hit.isNull, !hit.isEmpty, hit.width >= 6, hit.height >= 6 else {
+            return nil
+        }
+        return hit
+    }
+
+    /// Builds a clean cell-sized anchor box around a user click inside a spreadsheet viewport
+    /// when a target app's canvas does not expose individual AXCell frames.
+    public static func clickAnchorCell(
+        at point: CGPoint,
+        within viewport: CGRect,
+        cellWidth: CGFloat = 96,
+        cellHeight: CGFloat = 22
+    ) -> CGRect? {
+        guard viewport.contains(point), viewport.width > 50, viewport.height > 50 else {
+            return nil
+        }
+        let raw = CGRect(
+            x: point.x - cellWidth / 2,
+            y: point.y - cellHeight / 2,
+            width: cellWidth,
+            height: cellHeight
+        )
+        let clamped = viewport.intersection(raw)
+        return (!clamped.isNull && !clamped.isEmpty) ? clamped : nil
+    }
+
     /// Guards against drawing a crosshair around an entire window or tiny 1px artifact.
     public static func isCellLikeSelection(_ selection: CGRect, within viewport: CGRect) -> Bool {
         guard viewport.width > 50, viewport.height > 50 else { return false }
@@ -75,5 +114,11 @@ public enum CoordinateConverter {
             width: rect.size.width,
             height: rect.size.height
         )
+    }
+
+    /// Converts a Cocoa bottom-left-origin point (e.g., NSEvent.mouseLocation)
+    /// into a Quartz/CG top-left-origin point (for AXUIElementCopyElementAtPosition).
+    public static func cocoaPointToQuartz(_ point: CGPoint, primaryScreenHeight: CGFloat) -> CGPoint {
+        CGPoint(x: point.x, y: primaryScreenHeight - point.y)
     }
 }

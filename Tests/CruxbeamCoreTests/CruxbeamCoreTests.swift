@@ -113,4 +113,23 @@ final class CruxbeamCoreTests: XCTestCase {
         let roundTripped = try JSONDecoder().decode(CrosshairSettings.self, from: encoded)
         XCTAssertTrue(roundTripped.launchAtLogin)
     }
+
+    func testUnionRectsAndRowColumnIntersectionAndClickAnchorFallback() {
+        let merged = CrosshairGeometry.unionRects([
+            CGRect(x: 100, y: 100, width: 80, height: 22),
+            CGRect(x: 180, y: 122, width: 80, height: 22)
+        ])
+        XCTAssertEqual(merged, CGRect(x: 100, y: 100, width: 160, height: 44))
+
+        let hit = CrosshairGeometry.intersectRowAndColumn(
+            row: CGRect(x: 50, y: 200, width: 800, height: 22),
+            column: CGRect(x: 300, y: 80, width: 96, height: 500)
+        )
+        XCTAssertEqual(hit, CGRect(x: 300, y: 200, width: 96, height: 22))
+
+        let viewport = CGRect(x: 50, y: 100, width: 900, height: 600)
+        let anchor = CrosshairGeometry.clickAnchorCell(at: CGPoint(x: 350, y: 250), within: viewport)
+        XCTAssertEqual(anchor, CGRect(x: 302, y: 239, width: 96, height: 22))
+        XCTAssertNil(CrosshairGeometry.clickAnchorCell(at: CGPoint(x: 10, y: 10), within: viewport))
+    }
 }

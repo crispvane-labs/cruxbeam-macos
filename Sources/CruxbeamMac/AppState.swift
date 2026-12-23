@@ -50,9 +50,13 @@ final class AppState: ObservableObject {
     }
 
     func openAccessibilitySettings() {
+        // Trigger native macOS TCC prompt so Cruxbeam.app is registered in Privacy & Security -> Accessibility
+        let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(options)
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
         }
+        refreshAccessibilityStatus()
     }
 
     func resetToDefaults() {

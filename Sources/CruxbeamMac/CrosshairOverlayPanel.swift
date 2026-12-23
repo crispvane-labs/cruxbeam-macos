@@ -27,15 +27,15 @@ final class CrosshairOverlayView: NSView {
 
         switch highlightStyle {
         case .systemLightBlue:
-            NSColor.systemBlue.withAlphaComponent(0.18).setFill()
+            NSColor.systemBlue.withAlphaComponent(0.22).setFill()
             for rect in rects {
                 rect.fill()
             }
 
         case .blackHighlightWhiteText:
             // Accessibility-only mode (zero Screen Recording permission):
-            // crisp black rails + subtle dark tint keep underlying text 100% readable.
-            NSColor.black.withAlphaComponent(0.12).setFill()
+            // crisp black rails + translucent dark band keep cell text 100% readable.
+            NSColor.black.withAlphaComponent(0.18).setFill()
             NSColor.black.setStroke()
             for rect in rects {
                 rect.fill()
@@ -47,7 +47,7 @@ final class CrosshairOverlayView: NSView {
         case .whiteHighlightBlackText:
             // Accessibility-only mode: crisp white outer rails + hairline black inner frame
             // for clear visibility on both light and dark spreadsheet themes without hiding text.
-            NSColor.white.withAlphaComponent(0.16).setFill()
+            NSColor.white.withAlphaComponent(0.22).setFill()
             for rect in rects {
                 rect.fill()
                 NSColor.white.setStroke()
@@ -79,8 +79,9 @@ final class CrosshairOverlayPanel: NSPanel {
         backgroundColor = .clear
         hasShadow = false
         ignoresMouseEvents = true
-        level = .floating
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        // Use .statusBar so overlay reliably floats above Excel/Numbers windows (including fullscreen)
+        level = .statusBar
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
         hidesOnDeactivate = false
         contentView = overlayView
     }
@@ -91,7 +92,6 @@ final class CrosshairOverlayPanel: NSPanel {
             return
         }
 
-        // Convert screen-space rects into panel-local coordinates (origin = 0,0)
         let localViewport = CGRect(origin: .zero, size: viewportCocoa.size)
         let localSelection = CGRect(
             x: selectionCocoa.origin.x - viewportCocoa.origin.x,
@@ -105,12 +105,10 @@ final class CrosshairOverlayPanel: NSPanel {
             return
         }
 
-        setFrame(viewportCocoa, display: false)
+        setFrame(viewportCocoa, display: true)
         overlayView.frame = localViewport
         overlayView.update(strips: strips, style: style)
-        if !isVisible {
-            orderFrontRegardless()
-        }
+        orderFrontRegardless()
     }
 
     func hideOverlay() {

@@ -172,6 +172,9 @@ struct SettingsView: View {
             MonochromeButton(title: "Reset to Defaults", isSelected: false) {
                 appState.resetToDefaults()
             }
+            Text("Accessibility: \(appState.accessibilityTrusted ? "Granted ✓" : "Required — enable Cruxbeam in System Settings")")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(textColor)
             Text("Global Shortcut: Option+Shift+C")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(textColor)
