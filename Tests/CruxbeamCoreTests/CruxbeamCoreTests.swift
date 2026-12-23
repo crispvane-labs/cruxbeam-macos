@@ -101,4 +101,16 @@ final class CruxbeamCoreTests: XCTestCase {
         XCTAssertFalse(CrosshairGeometry.isCellLikeSelection(CGRect(x: 0, y: 0, width: 950, height: 680), within: viewport))
         XCTAssertFalse(CrosshairGeometry.isCellLikeSelection(CGRect(x: 10, y: 10, width: 2, height: 2), within: viewport))
     }
+
+    func testSettingsBackwardCompatibleDecodingDefaultsLaunchAtLoginFalse() throws {
+        let legacyJSON = Data(#"{"enabled":true,"highlightStyle":"light-blue","appearanceMode":"auto","trackedApps":[]}"#.utf8)
+        let decoded = try JSONDecoder().decode(CrosshairSettings.self, from: legacyJSON)
+        XCTAssertFalse(decoded.launchAtLogin)
+
+        var updated = decoded
+        updated.launchAtLogin = true
+        let encoded = try JSONEncoder().encode(updated)
+        let roundTripped = try JSONDecoder().decode(CrosshairSettings.self, from: encoded)
+        XCTAssertTrue(roundTripped.launchAtLogin)
+    }
 }

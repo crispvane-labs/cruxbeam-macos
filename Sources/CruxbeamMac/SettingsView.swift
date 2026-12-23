@@ -155,6 +155,12 @@ struct SettingsView: View {
 
     private var footerSection: some View {
         VStack(alignment: .leading, spacing: 8) {
+            MonochromeButton(
+                title: "Launch at Login",
+                isSelected: appState.settings.launchAtLogin
+            ) {
+                appState.toggleLaunchAtLogin()
+            }
             if !appState.accessibilityTrusted {
                 MonochromeButton(
                     title: "Grant macOS Accessibility Permission",
@@ -166,6 +172,9 @@ struct SettingsView: View {
             MonochromeButton(title: "Reset to Defaults", isSelected: false) {
                 appState.resetToDefaults()
             }
+            Text("Global Shortcut: Option+Shift+C")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(textColor)
             Text(appState.statusMessage)
                 .font(.system(size: 12))
                 .foregroundStyle(textColor)

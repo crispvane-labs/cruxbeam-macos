@@ -1,6 +1,7 @@
 import AppKit
 import CruxbeamCore
 import Foundation
+import ServiceManagement
 import UniformTypeIdentifiers
 
 @MainActor
@@ -55,8 +56,26 @@ final class AppState: ObservableObject {
     }
 
     func resetToDefaults() {
+        if settings.launchAtLogin {
+            try? SMAppService.mainApp.unregister()
+        }
         settings = .default
-        statusMessage = "Defaults restored."
+        statusMessage = "Defaults restored. Shortcut: Option+Shift+C"
+    }
+
+    func toggleLaunchAtLogin() {
+        let target = !settings.launchAtLogin
+        do {
+            if target {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+            settings.launchAtLogin = target
+            statusMessage = target ? "Launch at Login enabled." : "Launch at Login disabled."
+        } catch {
+            statusMessage = "Move Cruxbeam.app to /Applications to enable Launch at Login."
+        }
     }
 
     func presentAppPicker() {

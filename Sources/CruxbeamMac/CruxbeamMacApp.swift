@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import CruxbeamCore
 import SwiftUI
 
@@ -7,6 +8,9 @@ import SwiftUI
 final class CruxbeamAppDelegate: NSObject, NSApplicationDelegate {
     private let appState = AppState()
     private var crosshairController: AccessibilityCrosshairController?
+    private var hotkeyManager: GlobalHotkeyManager?
+    private var statusItem: NSStatusItem?
+    private var cancellables: Set<AnyCancellable> = []
     private var mainWindow: NSWindow?
     private var helpWindow: NSWindow?
 
@@ -20,13 +24,67 @@ final class CruxbeamAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildAlphabetizedMenuBar()
+        setupStatusBarItem()
         crosshairController = AccessibilityCrosshairController(appState: appState)
+        hotkeyManager = GlobalHotkeyManager { [weak self] in
+            self?.toggleCrosshairPower()
+        }
+        appState.$settings
+            .sink { [weak self] _ in
+                self?.refreshStatusBarMenu()
+            }
+            .store(in: &cancellables)
         showMainWindow()
         NSApp.activate(ignoringOtherApps: true)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        hotkeyManager?.unregister()
         crosshairController?.stop()
+    }
+
+    private func setupStatusBarItem() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let button = item.button {
+            button.image = NSImage(systemSymbolName: "plus.viewfinder", accessibilityDescription: "Cruxbeam")
+                ?? NSImage(systemSymbolName: "plus", accessibilityDescription: "Cruxbeam")
+            button.toolTip = "Cruxbeam — Crosshair Highlighter"
+        }
+        self.statusItem = item
+        refreshStatusBarMenu()
+    }
+
+    private func refreshStatusBarMenu() {
+        guard let statusItem else { return }
+        let menu = NSMenu()
+
+        let powerTitle = appState.settings.enabled ? "✓ Crosshair Enabled (⌥⇧C)" : "Crosshair Paused (⌥⇧C)"
+        menu.addItem(NSMenuItem(title: powerTitle, action: #selector(toggleCrosshairPower), keyEquivalent: ""))
+        menu.addItem(.separator())
+
+        for style in HighlightStyle.allCases {
+            let title = ButtonLabelFormatter.format(style.displayTitle, isSelected: appState.settings.highlightStyle == style)
+            let styleItem = NSMenuItem(title: title, action: #selector(selectStatusStyle(_:)), keyEquivalent: "")
+            styleItem.representedObject = style.rawValue
+            menu.addItem(styleItem)
+        }
+
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem(title: "Open Cruxbeam Settings…", action: #selector(showMainWindow), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Quit Cruxbeam", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+
+        statusItem.menu = menu
+    }
+
+    @objc private func toggleCrosshairPower() {
+        appState.settings.enabled.toggle()
+        appState.statusMessage = appState.settings.enabled ? "Crosshair enabled." : "Crosshair paused."
+    }
+
+    @objc private func selectStatusStyle(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let style = HighlightStyle(rawValue: raw) else { return }
+        appState.settings.highlightStyle = style
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

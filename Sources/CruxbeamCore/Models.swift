@@ -67,17 +67,29 @@ public struct CrosshairSettings: Codable, Equatable, Sendable {
     public var highlightStyle: HighlightStyle
     public var appearanceMode: AppearanceMode // Applies strictly to Cruxbeam settings window
     public var trackedApps: [TrackedApp]
+    public var launchAtLogin: Bool
 
     public init(
         enabled: Bool = true,
         highlightStyle: HighlightStyle = .systemLightBlue,
         appearanceMode: AppearanceMode = .auto,
-        trackedApps: [TrackedApp] = []
+        trackedApps: [TrackedApp] = [],
+        launchAtLogin: Bool = false
     ) {
         self.enabled = enabled
         self.highlightStyle = highlightStyle
         self.appearanceMode = appearanceMode
         self.trackedApps = trackedApps
+        self.launchAtLogin = launchAtLogin
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        self.highlightStyle = try c.decodeIfPresent(HighlightStyle.self, forKey: .highlightStyle) ?? .systemLightBlue
+        self.appearanceMode = try c.decodeIfPresent(AppearanceMode.self, forKey: .appearanceMode) ?? .auto
+        self.trackedApps = try c.decodeIfPresent([TrackedApp].self, forKey: .trackedApps) ?? []
+        self.launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? false
     }
 
     public static let `default` = CrosshairSettings()
