@@ -16,12 +16,10 @@ final class AccessibilityCrosshairController {
     private var refreshScheduled = false
     private var heartbeatTimer: Timer?
 
-    private var activeWindowKey: String = ""
-    private var hasUserInteractedInWindow: Bool = false
+    private var interactionState = WindowInteractionState()
     private var lastClickQuartz: CGPoint?
     private var lastClickTimestamp: CFAbsoluteTime = 0
     private var lastKnownCellQuartz: CGRect?
-    private var lastTrackedPID: pid_t = 0
     private var lastCellSize: CGSize = CGSize(width: 96, height: 22)
 
     init(appState: AppState) {
@@ -75,8 +73,7 @@ final class AccessibilityCrosshairController {
     private func resetTransientSelection() {
         lastKnownCellQuartz = nil
         lastClickQuartz = nil
-        hasUserInteractedInWindow = false
-        activeWindowKey = ""
+        interactionState.resetForAppOrWindowChange()
         panel.hideOverlay()
     }
 
@@ -135,8 +132,7 @@ final class AccessibilityCrosshairController {
 
         attachAXObserver(for: front.processIdentifier)
         attachEventMonitors()
-        // Do not auto-draw on fresh switch or blank window until user interacts with a cell
-        if hasUserInteractedInWindow {
+        if interactionState.canRender(forPID: front.processIdentifier) {
             scheduleRefresh()
         }
     }
@@ -210,20 +206,19 @@ final class AccessibilityCrosshairController {
                 }
 
                 if eventType == .leftMouseDown || eventType == .leftMouseUp {
-                    self.hasUserInteractedInWindow = true
+                    self.interactionState.recordUserClick(pid: front.processIdentifier)
                     self.lastKnownCellQuartz = nil
                     self.lastClickQuartz = CoordinateConverter.cocoaPointToQuartz(
                         mouseCocoa,
                         primaryScreenHeight: primaryHeight
                     )
                     self.lastClickTimestamp = CFAbsoluteTimeGetCurrent()
-                    self.lastTrackedPID = front.processIdentifier
                     if eventType == .leftMouseUp {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
                             self?.scheduleRefresh()
                         }
                     }
-                } else if eventType == .keyDown, self.hasUserInteractedInWindow, self.lastTrackedPID == front.processIdentifier {
+                } else if eventType == .keyDown, self.interactionState.canRender(forPID: front.processIdentifier) {
                     let dx: CGFloat
                     let dy: CGFloat
                     switch keyCode {
@@ -294,18 +289,8 @@ final class AccessibilityCrosshairController {
             return
         }
 
-        let windowKey = "\(front.processIdentifier):\(winTitle ?? "")"
-        if windowKey != activeWindowKey {
-            activeWindowKey = windowKey
-            hasUserInteractedInWindow = false
-            lastKnownCellQuartz = nil
-            lastClickQuartz = nil
-            panel.hideOverlay()
-            return
-        }
-
         // Never draw a crosshair on a brand-new blank spreadsheet until the user clicks a cell
-        guard hasUserInteractedInWindow else {
+        guard interactionState.canRender(forPID: front.processIdentifier) else {
             panel.hideOverlay()
             return
         }
@@ -334,7 +319,6 @@ final class AccessibilityCrosshairController {
         }
 
         lastKnownCellQuartz = selectionQuartz
-        lastTrackedPID = front.processIdentifier
         lastCellSize = CGSize(
             width: max(36, min(220, selectionQuartz.width)),
             height: max(16, min(48, selectionQuartz.height))
@@ -389,7 +373,7 @@ final class AccessibilityCrosshairController {
         }
 
         // Strategy D: Direct AX hit-test at last click position
-        if let clickPt = lastClickQuartz, lastTrackedPID == pid, viewportRect.contains(clickPt) {
+        if let clickPt = lastClickQuartz, interactionState.canRender(forPID: pid), viewportRect.contains(clickPt) {
             var hitRef: AXUIElement?
             if AXUIElementCopyElementAtPosition(appElement, Float(clickPt.x), Float(clickPt.y), &hitRef) == .success,
                let hit = hitRef {
@@ -406,7 +390,7 @@ final class AccessibilityCrosshairController {
         }
 
         // Strategy E: Persisted cell box (for Enter/Tab/Arrow steps; cleared on every mouse click)
-        if let known = lastKnownCellQuartz, lastTrackedPID == pid {
+        if let known = lastKnownCellQuartz, interactionState.canRender(forPID: pid) {
             let clamped = viewportRect.intersection(known)
             if !clamped.isNull, !clamped.isEmpty,
                CrosshairGeometry.isCellLikeSelection(clamped, within: viewportRect) {
@@ -415,7 +399,7 @@ final class AccessibilityCrosshairController {
         }
 
         // Strategy F: Click-anchor fallback when app renders grid onto an opaque canvas
-        if let clickPt = lastClickQuartz, lastTrackedPID == pid,
+        if let clickPt = lastClickQuartz, interactionState.canRender(forPID: pid),
            let anchorCell = CrosshairGeometry.clickAnchorCell(
                at: clickPt,
                within: viewportRect,

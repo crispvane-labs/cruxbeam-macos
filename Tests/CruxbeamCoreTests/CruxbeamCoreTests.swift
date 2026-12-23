@@ -149,4 +149,16 @@ final class CruxbeamCoreTests: XCTestCase {
         XCTAssertTrue(SpreadsheetWindowPolicy.isAllowedFocusedRole("AXCell"))
         XCTAssertTrue(SpreadsheetWindowPolicy.isAllowedFocusedRole("AXLayoutArea"))
     }
+
+    func testWindowInteractionStateAllowsRenderImmediatelyAfterClickAndResetsOnAppSwitch() {
+        var state = WindowInteractionState()
+        XCTAssertFalse(state.canRender(forPID: 1001))
+
+        state.recordUserClick(pid: 1001)
+        XCTAssertTrue(state.canRender(forPID: 1001))
+        XCTAssertFalse(state.canRender(forPID: 2002))
+
+        state.resetForAppOrWindowChange()
+        XCTAssertFalse(state.canRender(forPID: 1001))
+    }
 }

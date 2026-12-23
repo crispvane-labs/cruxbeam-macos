@@ -170,6 +170,30 @@ public enum SpreadsheetWindowPolicy {
     }
 }
 
+/// Pure, unit-tested state machine governing when a crosshair is allowed to render
+/// in a tracked spreadsheet window. Ensures blank new spreadsheets stay clean until
+/// the user clicks, while NEVER wiping a valid user click on the same PID.
+public struct WindowInteractionState: Equatable, Sendable {
+    public private(set) var trackedPID: Int32 = 0
+    public private(set) var hasUserInteracted: Bool = false
+
+    public init() {}
+
+    public mutating func resetForAppOrWindowChange() {
+        trackedPID = 0
+        hasUserInteracted = false
+    }
+
+    public mutating func recordUserClick(pid: Int32) {
+        trackedPID = pid
+        hasUserInteracted = true
+    }
+
+    public func canRender(forPID pid: Int32) -> Bool {
+        hasUserInteracted && trackedPID == pid
+    }
+}
+
 public enum CoordinateConverter {
     /// Converts a Quartz/CG top-left-origin screen rect (as returned by AXUIElement)
     /// into a Cocoa bottom-left-origin screen rect (as expected by NSWindow/NSPanel).
