@@ -38,8 +38,6 @@ final class CrosshairOverlayView: NSView {
 
         case .blackHighlightWhiteText:
             if let cgImg = invertedBackdropImage, let ctx = NSGraphicsContext.current?.cgContext {
-                // True pixel-inverted Black Background (#000000) + White Text (#FFFFFF)
-                // clipped strictly to the 4 crosshair strips!
                 for rect in rects {
                     ctx.saveGState()
                     ctx.clip(to: rect)
@@ -47,8 +45,6 @@ final class CrosshairOverlayView: NSView {
                     ctx.restoreGState()
                 }
             } else {
-                // Fallback when Screen Recording permission is not yet granted:
-                // crisp black rails only (no grey fill covering text)
                 NSColor.black.setStroke()
                 for rect in rects {
                     let path = NSBezierPath(rect: rect.insetBy(dx: 1.0, dy: 1.0))
@@ -58,8 +54,6 @@ final class CrosshairOverlayView: NSView {
             }
 
         case .whiteHighlightBlackText:
-            // Pure transparent interior so light-sheet white bg + black text stay 100% crisp,
-            // framed by a clean black outline (or inverted on dark sheets if backdrop is provided).
             if let cgImg = invertedBackdropImage, let ctx = NSGraphicsContext.current?.cgContext {
                 for rect in rects {
                     ctx.saveGState()
@@ -97,13 +91,20 @@ final class CrosshairOverlayPanel: NSPanel {
         backgroundColor = .clear
         hasShadow = false
         ignoresMouseEvents = true
-        level = .statusBar
+        level = .floating
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
         hidesOnDeactivate = false
         contentView = overlayView
     }
 
-    func show(viewportQuartz: CGRect, viewportCocoa: CGRect, selectionCocoa: CGRect, style: HighlightStyle) {
+    func show(
+        targetPID: pid_t,
+        targetWindowQuartz: CGRect,
+        viewportQuartz: CGRect,
+        viewportCocoa: CGRect,
+        selectionCocoa: CGRect,
+        style: HighlightStyle
+    ) {
         guard viewportCocoa.width > 50, viewportCocoa.height > 50 else {
             hideOverlay()
             return
@@ -125,17 +126,7 @@ final class CrosshairOverlayPanel: NSPanel {
         setFrame(viewportCocoa, display: true)
         overlayView.frame = localViewport
 
-        if style == .systemLightBlue {
-            captureTask?.cancel()
-            overlayView.update(strips: strips, style: style, invertedBackdrop: nil)
-            orderFrontRegardless()
-            return
-        }
-
-        // For Black Highlight / White Text (and dark-sheet White Highlight / Black Text),
-        // render immediately with crisp rails and asynchronously composite true CIColorInvert backdrop
-        // via ScreenCaptureKit when Screen Recording permission is granted.
-        if !CGPreflightScreenCaptureAccess() {
+        if style == .systemLightBlue || !CGPreflightScreenCaptureAccess() {
             captureTask?.cancel()
             overlayView.update(strips: strips, style: style, invertedBackdrop: nil)
             orderFrontRegardless()
@@ -144,16 +135,16 @@ final class CrosshairOverlayPanel: NSPanel {
 
         latestRequestID &+= 1
         let requestID = latestRequestID
-        let myWindowID = CGWindowID(self.windowNumber)
         let scale = self.backingScaleFactor
         let context = self.ciContext
 
         captureTask?.cancel()
         captureTask = Task { [weak self] in
-            let inverted = await Self.captureInvertedViewport(
+            let inverted = await Self.captureInvertedWindowViewport(
+                targetPID: targetPID,
+                targetWindowQuartz: targetWindowQuartz,
                 viewportQuartz: viewportQuartz,
                 scale: scale,
-                excludingWindowID: myWindowID,
                 style: style,
                 ciContext: context
             )
@@ -175,44 +166,51 @@ final class CrosshairOverlayPanel: NSPanel {
         }
     }
 
-    private nonisolated static func captureInvertedViewport(
+    /// Captures EXCLUSIVELY the single active spreadsheet window via `desktopIndependentWindow`,
+    /// preventing Cmd+Tab app icons, desktop icons, or other apps' windows from ever appearing in the crosshair.
+    private nonisolated static func captureInvertedWindowViewport(
+        targetPID: pid_t,
+        targetWindowQuartz: CGRect,
         viewportQuartz: CGRect,
         scale: CGFloat,
-        excludingWindowID: CGWindowID,
         style: HighlightStyle,
         ciContext: CIContext
     ) async -> CGImage? {
         do {
-            let shareable = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-            let center = CGPoint(x: viewportQuartz.midX, y: viewportQuartz.midY)
-            guard let display = shareable.displays.first(where: { $0.frame.contains(center) }) ?? shareable.displays.first else {
+            let shareable = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+            let pidWindows = shareable.windows.filter {
+                $0.owningApplication?.processID == targetPID && $0.isOnScreen && $0.frame.width > 180 && $0.frame.height > 120
+            }
+            // Pick the window whose frame best matches targetWindowQuartz
+            guard let targetWindow = pidWindows.min(by: { a, b in
+                let da = abs(a.frame.origin.x - targetWindowQuartz.origin.x) + abs(a.frame.origin.y - targetWindowQuartz.origin.y)
+                    + abs(a.frame.width - targetWindowQuartz.width) + abs(a.frame.height - targetWindowQuartz.height)
+                let db = abs(b.frame.origin.x - targetWindowQuartz.origin.x) + abs(b.frame.origin.y - targetWindowQuartz.origin.y)
+                    + abs(b.frame.width - targetWindowQuartz.width) + abs(b.frame.height - targetWindowQuartz.height)
+                return da < db
+            }) else {
                 return nil
             }
-            let excluded = shareable.windows.filter { $0.windowID == excludingWindowID }
-            let filter = SCContentFilter(display: display, excludingWindows: excluded)
+
+            let filter = SCContentFilter(desktopIndependentWindow: targetWindow)
+            let relX = max(0, viewportQuartz.origin.x - targetWindow.frame.origin.x)
+            let relY = max(0, viewportQuartz.origin.y - targetWindow.frame.origin.y)
+            let relW = min(viewportQuartz.width, targetWindow.frame.width - relX)
+            let relH = min(viewportQuartz.height, targetWindow.frame.height - relY)
+            guard relW > 20, relH > 20 else { return nil }
 
             let config = SCStreamConfiguration()
-            // Source rect relative to the chosen display's origin
-            let relRect = CGRect(
-                x: max(0, viewportQuartz.origin.x - display.frame.origin.x),
-                y: max(0, viewportQuartz.origin.y - display.frame.origin.y),
-                width: min(viewportQuartz.width, display.frame.width),
-                height: min(viewportQuartz.height, display.frame.height)
-            )
-            guard relRect.width > 10, relRect.height > 10 else { return nil }
-            config.sourceRect = relRect
-            config.width = max(1, Int((relRect.width * scale).rounded()))
-            config.height = max(1, Int((relRect.height * scale).rounded()))
+            config.sourceRect = CGRect(x: relX, y: relY, width: relW, height: relH)
+            config.width = max(1, Int((relW * scale).rounded()))
+            config.height = max(1, Int((relH * scale).rounded()))
             config.showsCursor = false
             config.capturesAudio = false
 
             let rawImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
             let ciInput = CIImage(cgImage: rawImage)
 
-            // For White Highlight / Black Text on an already-white sheet, skip inversion (return nil -> crisp black frame on white)
             if style == .whiteHighlightBlackText {
-                let isDark = isImageMostlyDark(ciInput, ciContext: ciContext)
-                if !isDark {
+                if !isImageMostlyDark(ciInput, ciContext: ciContext) {
                     return nil
                 }
             }

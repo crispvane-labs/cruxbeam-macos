@@ -104,6 +104,72 @@ public enum CrosshairGeometry {
     }
 }
 
+public enum SpreadsheetWindowPolicy {
+    private static let blockedTitles: Set<String> = [
+        "",
+        "microsoft excel",
+        "workbook gallery",
+        "gallery",
+        "template chooser",
+        "choose a template",
+        "open",
+        "save",
+        "save as",
+        "preferences",
+        "settings",
+        "about microsoft excel",
+        "about numbers",
+        "welcome to excel",
+        "welcome to numbers"
+    ]
+
+    private static let blockedSubroles: Set<String> = [
+        "AXDialog",
+        "AXSystemDialog",
+        "AXSheet",
+        "AXFloatingWindow",
+        "AXSystemFloatingWindow",
+        "AXUnknown"
+    ]
+
+    private static let blockedFocusedRoles: Set<String> = [
+        "AXButton",
+        "AXPopUpButton",
+        "AXMenuButton",
+        "AXMenuItem",
+        "AXMenu",
+        "AXCheckBox",
+        "AXRadioButton",
+        "AXSlider",
+        "AXImage",
+        "AXToolbar",
+        "AXTabGroup",
+        "AXList",
+        "AXCollection"
+    ]
+
+    /// Returns true only when the window is a standard spreadsheet document window
+    /// (excluding Home/Templates galleries, Template Choosers, dialogs, and sheets).
+    public static func isSpreadsheetDocumentWindow(title: String?, subrole: String?) -> Bool {
+        if let sub = subrole, !sub.isEmpty, blockedSubroles.contains(sub) {
+            return false
+        }
+        let normalized = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if blockedTitles.contains(normalized) {
+            return false
+        }
+        if normalized.contains("template") || normalized.contains("gallery") || normalized.contains("chooser") {
+            return false
+        }
+        return true
+    }
+
+    public static func isAllowedFocusedRole(_ role: String?) -> Bool {
+        guard let role, !role.isEmpty else { return true }
+        return !blockedFocusedRoles.contains(role)
+    }
+}
+
 public enum CoordinateConverter {
     /// Converts a Quartz/CG top-left-origin screen rect (as returned by AXUIElement)
     /// into a Cocoa bottom-left-origin screen rect (as expected by NSWindow/NSPanel).

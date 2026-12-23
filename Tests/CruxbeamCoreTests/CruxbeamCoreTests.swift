@@ -132,4 +132,21 @@ final class CruxbeamCoreTests: XCTestCase {
         XCTAssertEqual(anchor, CGRect(x: 302, y: 239, width: 96, height: 22))
         XCTAssertNil(CrosshairGeometry.clickAnchorCell(at: CGPoint(x: 10, y: 10), within: viewport))
     }
+
+    func testSpreadsheetWindowPolicyBlocksGalleriesChoosersAndDialogs() {
+        XCTAssertFalse(SpreadsheetWindowPolicy.isSpreadsheetDocumentWindow(title: "Microsoft Excel", subrole: "AXStandardWindow"))
+        XCTAssertFalse(SpreadsheetWindowPolicy.isSpreadsheetDocumentWindow(title: "Template Chooser", subrole: "AXStandardWindow"))
+        XCTAssertFalse(SpreadsheetWindowPolicy.isSpreadsheetDocumentWindow(title: "Choose a Template", subrole: "AXDialog"))
+        XCTAssertFalse(SpreadsheetWindowPolicy.isSpreadsheetDocumentWindow(title: "Book1", subrole: "AXDialog"))
+        XCTAssertFalse(SpreadsheetWindowPolicy.isSpreadsheetDocumentWindow(title: "", subrole: "AXStandardWindow"))
+
+        XCTAssertTrue(SpreadsheetWindowPolicy.isSpreadsheetDocumentWindow(title: "Book1", subrole: "AXStandardWindow"))
+        XCTAssertTrue(SpreadsheetWindowPolicy.isSpreadsheetDocumentWindow(title: "Untitled", subrole: "AXStandardWindow"))
+        XCTAssertTrue(SpreadsheetWindowPolicy.isSpreadsheetDocumentWindow(title: "Budget 2026.xlsx", subrole: "AXStandardWindow"))
+
+        XCTAssertFalse(SpreadsheetWindowPolicy.isAllowedFocusedRole("AXButton"))
+        XCTAssertFalse(SpreadsheetWindowPolicy.isAllowedFocusedRole("AXList"))
+        XCTAssertTrue(SpreadsheetWindowPolicy.isAllowedFocusedRole("AXCell"))
+        XCTAssertTrue(SpreadsheetWindowPolicy.isAllowedFocusedRole("AXLayoutArea"))
+    }
 }

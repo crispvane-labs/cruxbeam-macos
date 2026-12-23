@@ -15,6 +15,9 @@ final class AccessibilityCrosshairController {
     private var observedPID: pid_t = 0
     private var refreshScheduled = false
     private var heartbeatTimer: Timer?
+
+    private var activeWindowKey: String = ""
+    private var hasUserInteractedInWindow: Bool = false
     private var lastClickQuartz: CGPoint?
     private var lastClickTimestamp: CFAbsoluteTime = 0
     private var lastKnownCellQuartz: CGRect?
@@ -41,14 +44,13 @@ final class AccessibilityCrosshairController {
         for name in names {
             let token = nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
+                    self?.resetTransientSelection()
                     self?.reconcileFrontmostApp()
                 }
             }
             workspaceObservers.append(token)
         }
 
-        // Lightweight heartbeat catches brand-new spreadsheet windows (e.g. Numbers Template Chooser -> Sheet)
-        // and freshly granted TCC permissions without requiring Cmd+Tab.
         heartbeatTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.heartbeatTick()
@@ -67,6 +69,14 @@ final class AccessibilityCrosshairController {
             NSWorkspace.shared.notificationCenter.removeObserver(token)
         }
         workspaceObservers.removeAll()
+        panel.hideOverlay()
+    }
+
+    private func resetTransientSelection() {
+        lastKnownCellQuartz = nil
+        lastClickQuartz = nil
+        hasUserInteractedInWindow = false
+        activeWindowKey = ""
         panel.hideOverlay()
     }
 
@@ -89,8 +99,6 @@ final class AccessibilityCrosshairController {
 
         if observedPID != front.processIdentifier || eventMonitors.isEmpty {
             reconcileFrontmostApp()
-        } else if !panel.isVisible {
-            scheduleRefresh()
         }
     }
 
@@ -127,7 +135,10 @@ final class AccessibilityCrosshairController {
 
         attachAXObserver(for: front.processIdentifier)
         attachEventMonitors()
-        scheduleRefresh()
+        // Do not auto-draw on fresh switch or blank window until user interacts with a cell
+        if hasUserInteractedInWindow {
+            scheduleRefresh()
+        }
     }
 
     private func attachAXObserver(for pid: pid_t) {
@@ -135,10 +146,16 @@ final class AccessibilityCrosshairController {
         detachAXObserver()
 
         var observerRef: AXObserver?
-        let callback: AXObserverCallback = { _, _, _, refcon in
+        let callback: AXObserverCallback = { _, _, notification, refcon in
             guard let refcon else { return }
+            let notifName = notification as String
             let controller = Unmanaged<AccessibilityCrosshairController>.fromOpaque(refcon).takeUnretainedValue()
             Task { @MainActor in
+                if notifName == (kAXFocusedWindowChangedNotification as String)
+                    || notifName == (kAXMainWindowChangedNotification as String)
+                    || notifName == (kAXWindowCreatedNotification as String) {
+                    controller.resetTransientSelection()
+                }
                 controller.scheduleRefresh()
             }
         }
@@ -152,7 +169,6 @@ final class AccessibilityCrosshairController {
         let notifications: [CFString] = [
             kAXFocusedUIElementChangedNotification as CFString,
             kAXSelectedCellsChangedNotification as CFString,
-            kAXSelectedChildrenChangedNotification as CFString,
             kAXSelectedRowsChangedNotification as CFString,
             kAXFocusedWindowChangedNotification as CFString,
             kAXMainWindowChangedNotification as CFString,
@@ -187,43 +203,44 @@ final class AccessibilityCrosshairController {
             let shiftPressed = event.modifierFlags.contains(.shift)
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if let primaryHeight = NSScreen.screens.first?.frame.height,
-                   let front = NSWorkspace.shared.frontmostApplication {
-                    if eventType == .leftMouseDown || eventType == .leftMouseUp {
-                        // CRITICAL: Invalidate previous persisted cell on every mouse click so
-                        // Excel immediately moves the crosshair to the newly clicked cell/column!
-                        self.lastKnownCellQuartz = nil
-                        self.lastClickQuartz = CoordinateConverter.cocoaPointToQuartz(
-                            mouseCocoa,
-                            primaryScreenHeight: primaryHeight
-                        )
-                        self.lastClickTimestamp = CFAbsoluteTimeGetCurrent()
-                        self.lastTrackedPID = front.processIdentifier
-                        // Schedule an extra follow-up tick after mouseUp so Numbers/Excel AX selection settles
-                        if eventType == .leftMouseUp {
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
-                                self?.scheduleRefresh()
-                            }
+                guard let primaryHeight = NSScreen.screens.first?.frame.height,
+                      let front = NSWorkspace.shared.frontmostApplication,
+                      self.appState.settings.isTracking(bundleIdentifier: front.bundleIdentifier) else {
+                    return
+                }
+
+                if eventType == .leftMouseDown || eventType == .leftMouseUp {
+                    self.hasUserInteractedInWindow = true
+                    self.lastKnownCellQuartz = nil
+                    self.lastClickQuartz = CoordinateConverter.cocoaPointToQuartz(
+                        mouseCocoa,
+                        primaryScreenHeight: primaryHeight
+                    )
+                    self.lastClickTimestamp = CFAbsoluteTimeGetCurrent()
+                    self.lastTrackedPID = front.processIdentifier
+                    if eventType == .leftMouseUp {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+                            self?.scheduleRefresh()
                         }
-                    } else if eventType == .keyDown, self.lastTrackedPID == front.processIdentifier {
-                        let dx: CGFloat
-                        let dy: CGFloat
-                        switch keyCode {
-                        case 123: dx = -self.lastCellSize.width; dy = 0                          // Left
-                        case 124: dx = self.lastCellSize.width; dy = 0                           // Right
-                        case 125: dx = 0; dy = self.lastCellSize.height                          // Down
-                        case 126: dx = 0; dy = -self.lastCellSize.height                         // Up
-                        case 48:  dx = shiftPressed ? -self.lastCellSize.width : self.lastCellSize.width; dy = 0  // Tab
-                        case 36, 76: dx = 0; dy = shiftPressed ? -self.lastCellSize.height : self.lastCellSize.height // Return/Enter
-                        default: dx = 0; dy = 0
+                    }
+                } else if eventType == .keyDown, self.hasUserInteractedInWindow, self.lastTrackedPID == front.processIdentifier {
+                    let dx: CGFloat
+                    let dy: CGFloat
+                    switch keyCode {
+                    case 123: dx = -self.lastCellSize.width; dy = 0
+                    case 124: dx = self.lastCellSize.width; dy = 0
+                    case 125: dx = 0; dy = self.lastCellSize.height
+                    case 126: dx = 0; dy = -self.lastCellSize.height
+                    case 48:  dx = shiftPressed ? -self.lastCellSize.width : self.lastCellSize.width; dy = 0
+                    case 36, 76: dx = 0; dy = shiftPressed ? -self.lastCellSize.height : self.lastCellSize.height
+                    default: dx = 0; dy = 0
+                    }
+                    if dx != 0 || dy != 0 {
+                        if let cell = self.lastKnownCellQuartz {
+                            self.lastKnownCellQuartz = cell.offsetBy(dx: dx, dy: dy)
                         }
-                        if dx != 0 || dy != 0 {
-                            if let cell = self.lastKnownCellQuartz {
-                                self.lastKnownCellQuartz = cell.offsetBy(dx: dx, dy: dy)
-                            }
-                            if let pt = self.lastClickQuartz {
-                                self.lastClickQuartz = CGPoint(x: pt.x + dx, y: pt.y + dy)
-                            }
+                        if let pt = self.lastClickQuartz {
+                            self.lastClickQuartz = CGPoint(x: pt.x + dx, y: pt.y + dy)
                         }
                     }
                 }
@@ -262,8 +279,48 @@ final class AccessibilityCrosshairController {
         }
 
         let appElement = AXUIElementCreateApplication(front.processIdentifier)
+        guard let focusedWindow = copyElementAttribute(appElement, kAXFocusedWindowAttribute as CFString)
+            ?? copyElementAttribute(appElement, kAXMainWindowAttribute as CFString),
+              let winRect = copyRect(focusedWindow) else {
+            panel.hideOverlay()
+            return
+        }
+
+        // Strict active spreadsheet document window gate (blocks Excel Home/Templates, Numbers Template Chooser, dialogs)
+        let winTitle = copyStringAttribute(focusedWindow, kAXTitleAttribute as CFString)
+        let winSubrole = copyStringAttribute(focusedWindow, kAXSubroleAttribute as CFString)
+        guard SpreadsheetWindowPolicy.isSpreadsheetDocumentWindow(title: winTitle, subrole: winSubrole) else {
+            panel.hideOverlay()
+            return
+        }
+
+        let windowKey = "\(front.processIdentifier):\(winTitle ?? "")"
+        if windowKey != activeWindowKey {
+            activeWindowKey = windowKey
+            hasUserInteractedInWindow = false
+            lastKnownCellQuartz = nil
+            lastClickQuartz = nil
+            panel.hideOverlay()
+            return
+        }
+
+        // Never draw a crosshair on a brand-new blank spreadsheet until the user clicks a cell
+        guard hasUserInteractedInWindow else {
+            panel.hideOverlay()
+            return
+        }
+
+        let focused = copyElementAttribute(appElement, kAXFocusedUIElementAttribute as CFString)
+        let focusedRole = focused.flatMap { copyStringAttribute($0, kAXRoleAttribute as CFString) }
+        guard SpreadsheetWindowPolicy.isAllowedFocusedRole(focusedRole) else {
+            panel.hideOverlay()
+            return
+        }
+
         guard let (viewportQuartz, selectionQuartz) = resolveViewportAndSelection(
             appElement: appElement,
+            focused: focused,
+            focusedWindow: focusedWindow,
             pid: front.processIdentifier,
             bundleID: front.bundleIdentifier ?? ""
         ) else {
@@ -286,6 +343,8 @@ final class AccessibilityCrosshairController {
         let viewportCocoa = CoordinateConverter.quartzToCocoa(rect: viewportQuartz, primaryScreenHeight: primaryHeight)
         let selectionCocoa = CoordinateConverter.quartzToCocoa(rect: selectionQuartz, primaryScreenHeight: primaryHeight)
         panel.show(
+            targetPID: front.processIdentifier,
+            targetWindowQuartz: winRect,
             viewportQuartz: viewportQuartz,
             viewportCocoa: viewportCocoa,
             selectionCocoa: selectionCocoa,
@@ -295,34 +354,38 @@ final class AccessibilityCrosshairController {
 
     private func resolveViewportAndSelection(
         appElement: AXUIElement,
+        focused: AXUIElement?,
+        focusedWindow: AXUIElement,
         pid: pid_t,
         bundleID: String
     ) -> (CGRect, CGRect)? {
-        let focused = copyElementAttribute(appElement, kAXFocusedUIElementAttribute as CFString)
-        let focusedWindow = copyElementAttribute(appElement, kAXFocusedWindowAttribute as CFString)
-            ?? copyElementAttribute(appElement, kAXMainWindowAttribute as CFString)
+        guard let viewportRect = findViewport(from: focused, window: focusedWindow, bundleID: bundleID) else {
+            return nil
+        }
 
-        let viewport = findViewport(from: focused, window: focusedWindow, bundleID: bundleID)
-        guard let viewportRect = viewport else { return nil }
+        let clickFresh = (CFAbsoluteTimeGetCurrent() - lastClickTimestamp) < 0.6
+        func matchesFreshClick(_ rect: CGRect) -> Bool {
+            guard clickFresh, let clickPt = lastClickQuartz else { return true }
+            return rect.insetBy(dx: -24, dy: -24).contains(clickPt)
+        }
 
-        // Strategy A: Selected cells union on focused element or enclosing AXTable
-        if let focused, let cellUnion = findSelectedCellsRect(startingAt: focused, within: viewportRect) {
+        // Strategy A: True AXSelectedCells only (never generic AXSelectedChildren, which caused 5x3 multi-element blocks)
+        if let focused, let cellUnion = findSelectedCellsRect(startingAt: focused, within: viewportRect),
+           matchesFreshClick(cellUnion) {
             return (viewportRect, cellUnion)
         }
 
         // Strategy B: Selected Row ∩ Selected Column intersection (Apple Numbers / AXTable)
-        if let focused, let rowColHit = findRowColumnIntersection(startingAt: focused, within: viewportRect) {
+        if let focused, let rowColHit = findRowColumnIntersection(startingAt: focused, within: viewportRect),
+           matchesFreshClick(rowColHit) {
             return (viewportRect, rowColHit)
         }
 
-        // Strategy C: Focused element itself if it is cell-sized (e.g., Excel inline cell editor)
+        // Strategy C: Focused element itself if cell-sized (e.g., Excel inline cell editor)
         if let focused, let focusedRect = copyRect(focused),
-           CrosshairGeometry.isCellLikeSelection(focusedRect, within: viewportRect) {
-            // If user just clicked elsewhere (< 0.5s ago), ignore a stale inline editor rect far from the click
-            let clickFresh = (CFAbsoluteTimeGetCurrent() - lastClickTimestamp) < 0.5
-            if !clickFresh || lastClickQuartz == nil || focusedRect.insetBy(dx: -24, dy: -24).contains(lastClickQuartz!) {
-                return (viewportRect, focusedRect)
-            }
+           CrosshairGeometry.isCellLikeSelection(focusedRect, within: viewportRect),
+           matchesFreshClick(focusedRect) {
+            return (viewportRect, focusedRect)
         }
 
         // Strategy D: Direct AX hit-test at last click position
@@ -342,8 +405,7 @@ final class AccessibilityCrosshairController {
             }
         }
 
-        // Strategy E: Persisted cell box (for Enter/Arrow steps after inline editor closes;
-        // cleared immediately on any mouse click so clicks always advance to Strategy F!)
+        // Strategy E: Persisted cell box (for Enter/Tab/Arrow steps; cleared on every mouse click)
         if let known = lastKnownCellQuartz, lastTrackedPID == pid {
             let clamped = viewportRect.intersection(known)
             if !clamped.isNull, !clamped.isEmpty,
@@ -366,7 +428,7 @@ final class AccessibilityCrosshairController {
         return nil
     }
 
-    private func findViewport(from focused: AXUIElement?, window: AXUIElement?, bundleID: String) -> CGRect? {
+    private func findViewport(from focused: AXUIElement?, window: AXUIElement, bundleID: String) -> CGRect? {
         let preferredRoles: Set<String> = [
             kAXScrollAreaRole as String,
             kAXTableRole as String,
@@ -380,8 +442,8 @@ final class AccessibilityCrosshairController {
                 let role = copyStringAttribute(el, kAXRoleAttribute as CFString) ?? ""
                 if preferredRoles.contains(role), let rect = copyRect(el), rect.width > 180, rect.height > 120 {
                     if bundleID.caseInsensitiveCompare("com.microsoft.Excel") == .orderedSame,
-                       let win = window, let winRect = copyRect(win) {
-                        let minGridTop = winRect.origin.y + min(190, winRect.height * 0.28)
+                       let winRect = copyRect(window) {
+                        let minGridTop = winRect.origin.y + min(195, winRect.height * 0.28)
                         if rect.origin.y < minGridTop && rect.maxY > minGridTop + 80 {
                             let delta = minGridTop - rect.origin.y
                             return CGRect(
@@ -398,9 +460,9 @@ final class AccessibilityCrosshairController {
             }
         }
 
-        if let window, let winRect = copyRect(window), winRect.width > 200, winRect.height > 200 {
+        if let winRect = copyRect(window), winRect.width > 200, winRect.height > 200 {
             let topInset: CGFloat = bundleID.caseInsensitiveCompare("com.microsoft.Excel") == .orderedSame
-                ? min(190, winRect.height * 0.28)
+                ? min(195, winRect.height * 0.28)
                 : min(140, winRect.height * 0.25)
             return CGRect(
                 x: winRect.origin.x,
@@ -417,15 +479,13 @@ final class AccessibilityCrosshairController {
         var current: AXUIElement? = element
         for _ in 0..<6 {
             guard let el = current else { break }
-            for attr in [kAXSelectedCellsAttribute as CFString, kAXSelectedChildrenAttribute as CFString] {
-                if let items = copyElementArrayAttribute(el, attr), !items.isEmpty {
-                    let rects = items.compactMap { copyRect($0) }.filter {
-                        CrosshairGeometry.isCellLikeSelection($0, within: viewport)
-                    }
-                    if let merged = CrosshairGeometry.unionRects(rects),
-                       CrosshairGeometry.isCellLikeSelection(merged, within: viewport) {
-                        return merged
-                    }
+            if let items = copyElementArrayAttribute(el, kAXSelectedCellsAttribute as CFString), !items.isEmpty {
+                let rects = items.compactMap { copyRect($0) }.filter {
+                    CrosshairGeometry.isCellLikeSelection($0, within: viewport)
+                }
+                if let merged = CrosshairGeometry.unionRects(rects),
+                   CrosshairGeometry.isCellLikeSelection(merged, within: viewport) {
+                    return merged
                 }
             }
             current = copyElementAttribute(el, kAXParentAttribute as CFString)
