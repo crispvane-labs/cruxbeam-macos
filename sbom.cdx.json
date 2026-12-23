@@ -3,11 +3,11 @@
   "specVersion": "1.5",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-12-23T06:53:00Z",
+    "timestamp": "2026-12-23T07:08:00Z",
     "component": {
       "type": "application",
       "name": "cruxbeam-macos",
-      "version": "0.4.1",
+      "version": "0.5.0",
       "description": "Zero-dependency native macOS Swift app for highlighting active rows and columns in user-selected spreadsheet apps.",
       "licenses": [
         {

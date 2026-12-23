@@ -293,4 +293,56 @@ final class CruxbeamCoreTests: XCTestCase {
         XCTAssertEqual(detected.cellRectPt.width, 70.0, accuracy: 0.5)
         XCTAssertEqual(detected.cellRectPt.height, 20.0, accuracy: 0.5)
     }
+
+    func testZeroDefaultShortcutsAndShortcutMappingValidationAndConflictResolution() throws {
+        // 1. Zero shortcuts assigned by default (and when decoding legacy JSON without shortcutMappings)
+        var settings = CrosshairSettings.default
+        XCTAssertTrue(settings.shortcutMappings.isEmpty)
+        XCTAssertEqual(ShortcutAction.allCases.count, 22)
+        for action in ShortcutAction.allCases {
+            XCTAssertNil(settings.shortcut(for: action))
+        }
+
+        let legacyJSON = Data(#"{"enabled":true,"highlightStyle":"light-blue","appearanceMode":"auto","trackedApps":[]}"#.utf8)
+        let legacyDecoded = try JSONDecoder().decode(CrosshairSettings.self, from: legacyJSON)
+        XCTAssertTrue(legacyDecoded.shortcutMappings.isEmpty)
+
+        // 2. Rejects plain letters, Shift-only letters, and standalone modifiers so typing is never hijacked
+        XCTAssertNil(ShortcutBinding.fromKeyEvent(keyCode: 8, charactersIgnoringModifiers: "c", control: false, option: false, shift: false, command: false))
+        XCTAssertNil(ShortcutBinding.fromKeyEvent(keyCode: 8, charactersIgnoringModifiers: "c", control: false, option: false, shift: true, command: false))
+        XCTAssertNil(ShortcutBinding.fromKeyEvent(keyCode: 55, charactersIgnoringModifiers: nil, control: false, option: false, shift: false, command: true))
+
+        // 3. Accepts modifier combinations (⌘, ⌥, ⌃) and standalone Function keys (F1-F19)
+        let optShiftC = try XCTUnwrap(
+            ShortcutBinding.fromKeyEvent(keyCode: 8, charactersIgnoringModifiers: "c", control: false, option: true, shift: true, command: false)
+        )
+        XCTAssertEqual(optShiftC.displayString, "⌥⇧C")
+        XCTAssertEqual(optShiftC.menuKeyEquivalent, "c")
+
+        let f5Binding = try XCTUnwrap(
+            ShortcutBinding.fromKeyEvent(keyCode: 96, charactersIgnoringModifiers: nil, control: false, option: false, shift: false, command: false)
+        )
+        XCTAssertEqual(f5Binding.displayString, "F5")
+        XCTAssertTrue(f5Binding.isValidShortcut)
+
+        // 4. Assigns, auto-resolves duplicate conflicts across actions, persists, and clears cleanly
+        XCTAssertNil(settings.setShortcut(optShiftC, for: .toggleCrosshair))
+        XCTAssertEqual(settings.shortcut(for: .toggleCrosshair), optShiftC)
+
+        let displaced = settings.setShortcut(optShiftC, for: .cycleHighlightStyle)
+        XCTAssertEqual(displaced, .toggleCrosshair)
+        XCTAssertNil(settings.shortcut(for: .toggleCrosshair))
+        XCTAssertEqual(settings.shortcut(for: .cycleHighlightStyle), optShiftC)
+
+        settings.setShortcut(f5Binding, for: .openShortcutMapping)
+        XCTAssertEqual(settings.shortcutMappings.count, 2)
+
+        let encoded = try JSONEncoder().encode(settings)
+        let roundTripped = try JSONDecoder().decode(CrosshairSettings.self, from: encoded)
+        XCTAssertEqual(roundTripped.shortcut(for: .cycleHighlightStyle), optShiftC)
+        XCTAssertEqual(roundTripped.shortcut(for: .openShortcutMapping), f5Binding)
+
+        settings.clearAllShortcuts()
+        XCTAssertTrue(settings.shortcutMappings.isEmpty)
+    }
 }

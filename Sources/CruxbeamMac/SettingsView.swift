@@ -14,6 +14,17 @@ struct SettingsView: View {
         colorScheme == .dark ? .white : .black
     }
 
+    private var shortcutSummaryText: String {
+        let count = appState.settings.shortcutMappings.count
+        if count == 0 {
+            return "Shortcuts: None assigned by default (Settings → Shortcut Mapping)"
+        }
+        if let toggle = appState.settings.shortcut(for: .toggleCrosshair) {
+            return "Shortcuts: \(count) assigned • Toggle Crosshair: \(toggle.displayString)"
+        }
+        return "Shortcuts: \(count) custom shortcut(s) assigned"
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
@@ -179,6 +190,12 @@ struct SettingsView: View {
     private var footerSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             MonochromeButton(
+                title: "Shortcut Mapping…",
+                isSelected: !appState.settings.shortcutMappings.isEmpty
+            ) {
+                appState.onOpenShortcutMapping?()
+            }
+            MonochromeButton(
                 title: "Launch at Login",
                 isSelected: appState.settings.launchAtLogin
             ) {
@@ -215,7 +232,7 @@ struct SettingsView: View {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .strokeBorder(textColor, lineWidth: 1)
                 )
-            Text("Global Shortcut: Option+Shift+C")
+            Text(shortcutSummaryText)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(textColor)
             Text(appState.statusMessage)

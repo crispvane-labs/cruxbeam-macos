@@ -1,30 +1,50 @@
 import Carbon.HIToolbox
+import CruxbeamCore
 import Foundation
 
-/// Registers the global `Option+Shift+C` hotkey via Carbon RegisterEventHotKey
-/// without requiring Input Monitoring permission.
+/// Dynamically registers user-assigned global shortcuts via Carbon `RegisterEventHotKey`
+/// (zero Input Monitoring TCC required). Registers ZERO hotkeys by default.
 @MainActor
 final class GlobalHotkeyManager {
-    private var hotKeyRef: EventHotKeyRef?
     private var eventHandlerRef: EventHandlerRef?
-    private let onTrigger: @MainActor () -> Void
+    private var registeredHotKeys: [UInt32: (ref: EventHotKeyRef, action: ShortcutAction)] = [:]
+    private let onTrigger: @MainActor (ShortcutAction) -> Void
 
-    init(onTrigger: @escaping @MainActor () -> Void) {
-        self.onTrigger = onTrigger
-        register()
+    var activeHotKeyCount: Int {
+        registeredHotKeys.count
     }
 
-    private func register() {
+    init(onTrigger: @escaping @MainActor (ShortcutAction) -> Void) {
+        self.onTrigger = onTrigger
+        installHandlerIfNeeded()
+    }
+
+    private func installHandlerIfNeeded() {
+        guard eventHandlerRef == nil else { return }
         var eventSpec = EventTypeSpec(
             eventClass: OSType(kEventClassKeyboard),
             eventKind: UInt32(kEventHotKeyPressed)
         )
         let refcon = Unmanaged.passUnretained(self).toOpaque()
-        let callback: EventHandlerUPP = { _, _, userData in
-            guard let userData else { return noErr }
+        let callback: EventHandlerUPP = { _, event, userData in
+            guard let event, let userData else { return noErr }
+            var hotKeyID = EventHotKeyID()
+            let status = GetEventParameter(
+                event,
+                EventParamName(kEventParamDirectObject),
+                EventParamType(typeEventHotKeyID),
+                nil,
+                MemoryLayout<EventHotKeyID>.size,
+                nil,
+                &hotKeyID
+            )
+            guard status == noErr else { return noErr }
+            let numericID = hotKeyID.id
             let manager = Unmanaged<GlobalHotkeyManager>.fromOpaque(userData).takeUnretainedValue()
             Task { @MainActor in
-                manager.onTrigger()
+                if let entry = manager.registeredHotKeys[numericID] {
+                    manager.onTrigger(entry.action)
+                }
             }
             return noErr
         }
@@ -37,23 +57,49 @@ final class GlobalHotkeyManager {
             refcon,
             &eventHandlerRef
         )
+    }
 
-        let hotKeyID = EventHotKeyID(signature: OSType(0x43525842), id: 1) // 'CRXB'
-        RegisterEventHotKey(
-            UInt32(kVK_ANSI_C),
-            UInt32(optionKey | shiftKey),
-            hotKeyID,
-            GetApplicationEventTarget(),
-            0,
-            &hotKeyRef
-        )
+    /// Synchronizes active Carbon global hotkeys with the user's `CrosshairSettings.shortcutMappings`.
+    /// When `shortcutMappings` is empty (the default), zero hotkeys are registered.
+    func sync(with settings: CrosshairSettings) {
+        unregisterAllHotKeys()
+        installHandlerIfNeeded()
+
+        for action in ShortcutAction.allCases where action.scope == .globalAndMenu {
+            guard let binding = settings.shortcut(for: action), binding.isValidShortcut else {
+                continue
+            }
+            var carbonMods: UInt32 = 0
+            if binding.command { carbonMods |= UInt32(cmdKey) }
+            if binding.option { carbonMods |= UInt32(optionKey) }
+            if binding.control { carbonMods |= UInt32(controlKey) }
+            if binding.shift { carbonMods |= UInt32(shiftKey) }
+
+            let hotKeyID = EventHotKeyID(signature: OSType(0x43525842), id: action.hotKeyNumericID) // 'CRXB'
+            var ref: EventHotKeyRef?
+            let err = RegisterEventHotKey(
+                UInt32(binding.keyCode),
+                carbonMods,
+                hotKeyID,
+                GetApplicationEventTarget(),
+                0,
+                &ref
+            )
+            if err == noErr, let validRef = ref {
+                registeredHotKeys[action.hotKeyNumericID] = (validRef, action)
+            }
+        }
+    }
+
+    private func unregisterAllHotKeys() {
+        for (_, entry) in registeredHotKeys {
+            UnregisterEventHotKey(entry.ref)
+        }
+        registeredHotKeys.removeAll()
     }
 
     func unregister() {
-        if let hotKeyRef {
-            UnregisterEventHotKey(hotKeyRef)
-            self.hotKeyRef = nil
-        }
+        unregisterAllHotKeys()
         if let eventHandlerRef {
             RemoveEventHandler(eventHandlerRef)
             self.eventHandlerRef = nil

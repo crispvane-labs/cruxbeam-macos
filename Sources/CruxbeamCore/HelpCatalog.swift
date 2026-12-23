@@ -22,11 +22,12 @@ public enum HelpCatalog {
         HelpTopic(
             id: "features-and-usage",
             title: "Features and Usage guide",
-            keywords: "crosshair excel numbers app picker plus highlight light blue black white foreground single spreadsheet",
+            keywords: "crosshair excel numbers app picker plus highlight light blue black white foreground single spreadsheet shortcut mapping",
             paragraphs: [
                 "Use the '+' button in Cruxbeam Settings to pick one or more macOS spreadsheet apps (such as Microsoft Excel or Apple Numbers). Non-spreadsheet apps remain inactive even if added.",
                 "Cruxbeam is strictly active in only one app at a time — the single active foreground spreadsheet app — and only inside its single active foreground spreadsheet document window.",
                 "Choose System Light Blue (default), Black Highlight / White Text, or White Highlight / Black Text for the crosshair overlay.",
+                "No keyboard shortcuts are assigned by default. Open Settings -> Shortcut Mapping in the menu bar to assign or clear custom shortcuts for any app function.",
                 "Switch Light/Dark modes (Auto mode, Light mode, Dark mode) changes the appearance of the Cruxbeam settings window only."
             ]
         ),

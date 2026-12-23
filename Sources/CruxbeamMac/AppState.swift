@@ -18,8 +18,11 @@ final class AppState: ObservableObject {
     @Published var accessibilityTrusted: Bool = AXIsProcessTrusted()
     @Published var screenCaptureTrusted: Bool = CGPreflightScreenCaptureAccess()
     @Published var activeForegroundBundleID: String? = nil
-    @Published var statusMessage: String = "Active in one foreground spreadsheet app and one active spreadsheet at a time."
+    @Published var isRecordingShortcut: Bool = false
+    @Published var statusMessage: String = "No shortcut keys assigned by default. Use Settings → Shortcut Mapping to customize."
     @Published var diagnosticLine: String = "Ready — switch to an added spreadsheet app and select a cell."
+
+    var onOpenShortcutMapping: (() -> Void)?
 
     init() {
         if let data = UserDefaults.standard.data(forKey: Self.defaultsKey),
@@ -75,7 +78,7 @@ final class AppState: ObservableObject {
             try? SMAppService.mainApp.unregister()
         }
         settings = .default
-        statusMessage = "Defaults restored. Shortcut: Option+Shift+C"
+        statusMessage = "Defaults restored. Zero shortcuts assigned by default."
     }
 
     func toggleLaunchAtLogin() {
