@@ -6,6 +6,7 @@ import SwiftUI
 @MainActor
 final class CruxbeamAppDelegate: NSObject, NSApplicationDelegate {
     private let appState = AppState()
+    private var crosshairController: AccessibilityCrosshairController?
     private var mainWindow: NSWindow?
     private var helpWindow: NSWindow?
 
@@ -19,8 +20,13 @@ final class CruxbeamAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildAlphabetizedMenuBar()
+        crosshairController = AccessibilityCrosshairController(appState: appState)
         showMainWindow()
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        crosshairController?.stop()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

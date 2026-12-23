@@ -87,4 +87,18 @@ final class CruxbeamCoreTests: XCTestCase {
         let offscreen = CGRect(x: 600, y: 200, width: 80, height: 20)
         XCTAssertNil(CrosshairGeometry.computeStrips(viewport: viewport, selection: offscreen))
     }
+
+    func testCoordinateConverterQuartzToCocoa() {
+        let primaryHeight: CGFloat = 1080
+        let quartzCell = CGRect(x: 200, y: 150, width: 100, height: 24)
+        let cocoaCell = CoordinateConverter.quartzToCocoa(rect: quartzCell, primaryScreenHeight: primaryHeight)
+        XCTAssertEqual(cocoaCell, CGRect(x: 200, y: 906, width: 100, height: 24))
+    }
+
+    func testIsCellLikeSelectionFiltersOutWholeWindowAndTinyArtifacts() {
+        let viewport = CGRect(x: 0, y: 0, width: 1000, height: 700)
+        XCTAssertTrue(CrosshairGeometry.isCellLikeSelection(CGRect(x: 100, y: 100, width: 100, height: 22), within: viewport))
+        XCTAssertFalse(CrosshairGeometry.isCellLikeSelection(CGRect(x: 0, y: 0, width: 950, height: 680), within: viewport))
+        XCTAssertFalse(CrosshairGeometry.isCellLikeSelection(CGRect(x: 10, y: 10, width: 2, height: 2), within: viewport))
+    }
 }

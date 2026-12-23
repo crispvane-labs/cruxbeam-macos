@@ -56,4 +56,24 @@ public enum CrosshairGeometry {
 
         return CrosshairStrips(top: top, bottom: bottom, left: left, right: right)
     }
+
+    /// Guards against drawing a crosshair around an entire window or tiny 1px artifact.
+    public static func isCellLikeSelection(_ selection: CGRect, within viewport: CGRect) -> Bool {
+        guard viewport.width > 50, viewport.height > 50 else { return false }
+        guard selection.width >= 8, selection.height >= 8 else { return false }
+        return selection.width <= viewport.width * 0.85 && selection.height <= viewport.height * 0.65
+    }
+}
+
+public enum CoordinateConverter {
+    /// Converts a Quartz/CG top-left-origin screen rect (as returned by AXUIElement)
+    /// into a Cocoa bottom-left-origin screen rect (as expected by NSWindow/NSPanel).
+    public static func quartzToCocoa(rect: CGRect, primaryScreenHeight: CGFloat) -> CGRect {
+        CGRect(
+            x: rect.origin.x,
+            y: primaryScreenHeight - rect.origin.y - rect.size.height,
+            width: rect.size.width,
+            height: rect.size.height
+        )
+    }
 }
