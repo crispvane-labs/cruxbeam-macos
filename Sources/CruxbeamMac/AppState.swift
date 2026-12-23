@@ -16,6 +16,7 @@ final class AppState: ObservableObject {
     }
 
     @Published var accessibilityTrusted: Bool = AXIsProcessTrusted()
+    @Published var screenCaptureTrusted: Bool = CGPreflightScreenCaptureAccess()
     @Published var statusMessage: String = "Add spreadsheet apps with '+' to configure Cruxbeam."
 
     init() {
@@ -47,6 +48,15 @@ final class AppState: ObservableObject {
 
     func refreshAccessibilityStatus() {
         accessibilityTrusted = AXIsProcessTrusted()
+        screenCaptureTrusted = CGPreflightScreenCaptureAccess()
+    }
+
+    func openScreenRecordingSettings() {
+        _ = CGRequestScreenCaptureAccess()
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+            NSWorkspace.shared.open(url)
+        }
+        refreshAccessibilityStatus()
     }
 
     func openAccessibilitySettings() {

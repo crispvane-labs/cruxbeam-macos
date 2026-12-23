@@ -169,11 +169,19 @@ struct SettingsView: View {
                     appState.openAccessibilitySettings()
                 }
             }
+            if appState.settings.highlightStyle != .systemLightBlue && !appState.screenCaptureTrusted {
+                MonochromeButton(
+                    title: "Grant Screen Recording (Black/White Text)",
+                    isSelected: false
+                ) {
+                    appState.openScreenRecordingSettings()
+                }
+            }
             MonochromeButton(title: "Reset to Defaults", isSelected: false) {
                 appState.resetToDefaults()
             }
-            Text("Accessibility: \(appState.accessibilityTrusted ? "Granted ✓" : "Required — enable Cruxbeam in System Settings")")
-                .font(.system(size: 12, weight: .semibold))
+            Text("Accessibility: \(appState.accessibilityTrusted ? "Granted ✓" : "Required") | Screen Recording: \(appState.screenCaptureTrusted ? "Granted ✓" : "Needed for Black/White Text")")
+                .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(textColor)
             Text("Global Shortcut: Option+Shift+C")
                 .font(.system(size: 12, weight: .semibold))

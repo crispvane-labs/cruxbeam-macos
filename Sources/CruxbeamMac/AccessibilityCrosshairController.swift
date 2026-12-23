@@ -15,7 +15,8 @@ final class AccessibilityCrosshairController {
     private var observedPID: pid_t = 0
     private var refreshScheduled = false
     private var lastClickQuartz: CGPoint?
-    private var lastClickPID: pid_t = 0
+    private var lastKnownCellQuartz: CGRect?
+    private var lastTrackedPID: pid_t = 0
     private var lastCellSize: CGSize = CGSize(width: 96, height: 22)
 
     init(appState: AppState) {
@@ -59,6 +60,7 @@ final class AccessibilityCrosshairController {
     private func reconcileFrontmostApp() {
         let trusted = AXIsProcessTrusted()
         appState.accessibilityTrusted = trusted
+        appState.screenCaptureTrusted = CGPreflightScreenCaptureAccess()
 
         guard appState.settings.enabled else {
             detachAXObserver()
@@ -83,7 +85,6 @@ final class AccessibilityCrosshairController {
             return
         }
 
-        // Wake up full Accessibility cell hierarchy in Microsoft Excel, Apple Numbers, and Electron/Office apps
         let appElement = AXUIElementCreateApplication(front.processIdentifier)
         AXUIElementSetAttributeValue(appElement, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
 
@@ -144,6 +145,7 @@ final class AccessibilityCrosshairController {
             let mouseCocoa = NSEvent.mouseLocation
             let eventType = event.type
             let keyCode = event.keyCode
+            let shiftPressed = event.modifierFlags.contains(.shift)
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if let primaryHeight = NSScreen.screens.first?.frame.height,
@@ -153,19 +155,29 @@ final class AccessibilityCrosshairController {
                             mouseCocoa,
                             primaryScreenHeight: primaryHeight
                         )
-                        self.lastClickPID = front.processIdentifier
-                    } else if eventType == .keyDown, var pt = self.lastClickQuartz, self.lastClickPID == front.processIdentifier {
-                        // Track arrow-key / Tab / Return movement smoothly if app relies on click-anchor fallback
+                        self.lastTrackedPID = front.processIdentifier
+                    } else if eventType == .keyDown, self.lastTrackedPID == front.processIdentifier {
+                        // Advance persisted cell box on Enter/Return/Tab/Arrow keys so Excel
+                        // keeps the crosshair locked cleanly even after inline-editor teardown.
+                        let dx: CGFloat
+                        let dy: CGFloat
                         switch keyCode {
-                        case 123: pt.x -= self.lastCellSize.width   // Left arrow
-                        case 124: pt.x += self.lastCellSize.width   // Right arrow
-                        case 125: pt.y += self.lastCellSize.height  // Down arrow
-                        case 126: pt.y -= self.lastCellSize.height  // Up arrow
-                        case 48:  pt.x += self.lastCellSize.width   // Tab
-                        case 36:  pt.y += self.lastCellSize.height  // Return
-                        default: break
+                        case 123: dx = -self.lastCellSize.width; dy = 0                          // Left
+                        case 124: dx = self.lastCellSize.width; dy = 0                           // Right
+                        case 125: dx = 0; dy = self.lastCellSize.height                          // Down
+                        case 126: dx = 0; dy = -self.lastCellSize.height                         // Up
+                        case 48:  dx = shiftPressed ? -self.lastCellSize.width : self.lastCellSize.width; dy = 0  // Tab
+                        case 36, 76: dx = 0; dy = shiftPressed ? -self.lastCellSize.height : self.lastCellSize.height // Return/Enter
+                        default: dx = 0; dy = 0
                         }
-                        self.lastClickQuartz = pt
+                        if dx != 0 || dy != 0 {
+                            if let cell = self.lastKnownCellQuartz {
+                                self.lastKnownCellQuartz = cell.offsetBy(dx: dx, dy: dy)
+                            }
+                            if let pt = self.lastClickQuartz {
+                                self.lastClickQuartz = CGPoint(x: pt.x + dx, y: pt.y + dy)
+                            }
+                        }
                     }
                 }
                 self.scheduleRefresh()
@@ -205,7 +217,8 @@ final class AccessibilityCrosshairController {
         let appElement = AXUIElementCreateApplication(front.processIdentifier)
         guard let (viewportQuartz, selectionQuartz) = resolveViewportAndSelection(
             appElement: appElement,
-            pid: front.processIdentifier
+            pid: front.processIdentifier,
+            bundleID: front.bundleIdentifier ?? ""
         ) else {
             panel.hideOverlay()
             return
@@ -216,6 +229,8 @@ final class AccessibilityCrosshairController {
             return
         }
 
+        lastKnownCellQuartz = selectionQuartz
+        lastTrackedPID = front.processIdentifier
         lastCellSize = CGSize(
             width: max(36, min(220, selectionQuartz.width)),
             height: max(16, min(48, selectionQuartz.height))
@@ -224,39 +239,43 @@ final class AccessibilityCrosshairController {
         let viewportCocoa = CoordinateConverter.quartzToCocoa(rect: viewportQuartz, primaryScreenHeight: primaryHeight)
         let selectionCocoa = CoordinateConverter.quartzToCocoa(rect: selectionQuartz, primaryScreenHeight: primaryHeight)
         panel.show(
+            viewportQuartz: viewportQuartz,
             viewportCocoa: viewportCocoa,
             selectionCocoa: selectionCocoa,
             style: appState.settings.highlightStyle
         )
     }
 
-    private func resolveViewportAndSelection(appElement: AXUIElement, pid: pid_t) -> (CGRect, CGRect)? {
+    private func resolveViewportAndSelection(
+        appElement: AXUIElement,
+        pid: pid_t,
+        bundleID: String
+    ) -> (CGRect, CGRect)? {
         let focused = copyElementAttribute(appElement, kAXFocusedUIElementAttribute as CFString)
         let focusedWindow = copyElementAttribute(appElement, kAXFocusedWindowAttribute as CFString)
             ?? copyElementAttribute(appElement, kAXMainWindowAttribute as CFString)
 
-        // 1. Determine the grid viewport first (AXScrollArea / AXLayoutArea / AXTable / trimmed AXWindow)
-        let viewport = findViewport(from: focused, window: focusedWindow)
+        let viewport = findViewport(from: focused, window: focusedWindow, bundleID: bundleID)
         guard let viewportRect = viewport else { return nil }
 
-        // 2. Strategy A: Selected cells union on focused element or enclosing AXTable
+        // Strategy A: Selected cells union on focused element or enclosing AXTable
         if let focused, let cellUnion = findSelectedCellsRect(startingAt: focused, within: viewportRect) {
             return (viewportRect, cellUnion)
         }
 
-        // 3. Strategy B: Selected Row ∩ Selected Column intersection (Apple Numbers / AXTable)
+        // Strategy B: Selected Row ∩ Selected Column intersection (Apple Numbers / AXTable)
         if let focused, let rowColHit = findRowColumnIntersection(startingAt: focused, within: viewportRect) {
             return (viewportRect, rowColHit)
         }
 
-        // 4. Strategy C: Focused element itself if it is cell-sized
+        // Strategy C: Focused element itself if it is cell-sized (e.g., Excel inline cell editor)
         if let focused, let focusedRect = copyRect(focused),
            CrosshairGeometry.isCellLikeSelection(focusedRect, within: viewportRect) {
             return (viewportRect, focusedRect)
         }
 
-        // 5. Strategy D: Direct AX hit-test at last click position (Microsoft Excel / Numbers)
-        if let clickPt = lastClickQuartz, lastClickPID == pid, viewportRect.contains(clickPt) {
+        // Strategy D: Direct AX hit-test at last click position
+        if let clickPt = lastClickQuartz, lastTrackedPID == pid, viewportRect.contains(clickPt) {
             var hitRef: AXUIElement?
             if AXUIElementCopyElementAtPosition(appElement, Float(clickPt.x), Float(clickPt.y), &hitRef) == .success,
                let hit = hitRef {
@@ -270,22 +289,32 @@ final class AccessibilityCrosshairController {
                     return (viewportRect, parentRect)
                 }
             }
+        }
 
-            // 6. Strategy E: Click-anchor fallback when app renders grid onto an opaque canvas with no AXCell nodes
-            if let anchorCell = CrosshairGeometry.clickAnchorCell(
-                at: clickPt,
-                within: viewportRect,
-                cellWidth: lastCellSize.width,
-                cellHeight: lastCellSize.height
-            ) {
-                return (viewportRect, anchorCell)
+        // Strategy E: Persisted cell box (keeps crosshair alive in Excel after pressing Enter!)
+        if let known = lastKnownCellQuartz, lastTrackedPID == pid {
+            let clamped = viewportRect.intersection(known)
+            if !clamped.isNull, !clamped.isEmpty,
+               CrosshairGeometry.isCellLikeSelection(clamped, within: viewportRect) {
+                return (viewportRect, clamped)
             }
+        }
+
+        // Strategy F: Click-anchor fallback when app renders grid onto an opaque canvas
+        if let clickPt = lastClickQuartz, lastTrackedPID == pid,
+           let anchorCell = CrosshairGeometry.clickAnchorCell(
+               at: clickPt,
+               within: viewportRect,
+               cellWidth: lastCellSize.width,
+               cellHeight: lastCellSize.height
+           ) {
+            return (viewportRect, anchorCell)
         }
 
         return nil
     }
 
-    private func findViewport(from focused: AXUIElement?, window: AXUIElement?) -> CGRect? {
+    private func findViewport(from focused: AXUIElement?, window: AXUIElement?, bundleID: String) -> CGRect? {
         let preferredRoles: Set<String> = [
             kAXScrollAreaRole as String,
             kAXTableRole as String,
@@ -298,6 +327,20 @@ final class AccessibilityCrosshairController {
                 guard let el = current else { break }
                 let role = copyStringAttribute(el, kAXRoleAttribute as CFString) ?? ""
                 if preferredRoles.contains(role), let rect = copyRect(el), rect.width > 180, rect.height > 120 {
+                    // For Excel, ensure viewport starts below the Ribbon + Formula Bar if AXLayoutArea includes it
+                    if bundleID.caseInsensitiveCompare("com.microsoft.Excel") == .orderedSame,
+                       let win = window, let winRect = copyRect(win) {
+                        let minGridTop = winRect.origin.y + min(190, winRect.height * 0.28)
+                        if rect.origin.y < minGridTop && rect.maxY > minGridTop + 80 {
+                            let delta = minGridTop - rect.origin.y
+                            return CGRect(
+                                x: rect.origin.x,
+                                y: minGridTop,
+                                width: rect.width,
+                                height: rect.height - delta
+                            )
+                        }
+                    }
                     return rect
                 }
                 current = copyElementAttribute(el, kAXParentAttribute as CFString)
@@ -305,8 +348,9 @@ final class AccessibilityCrosshairController {
         }
 
         if let window, let winRect = copyRect(window), winRect.width > 200, winRect.height > 200 {
-            // Trim standard macOS titlebar/ribbon/formula-bar height (~140pt) when falling back to AXWindow
-            let topInset: CGFloat = min(140, winRect.height * 0.25)
+            let topInset: CGFloat = bundleID.caseInsensitiveCompare("com.microsoft.Excel") == .orderedSame
+                ? min(190, winRect.height * 0.28)
+                : min(140, winRect.height * 0.25)
             return CGRect(
                 x: winRect.origin.x,
                 y: winRect.origin.y + topInset,

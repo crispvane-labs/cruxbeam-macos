@@ -14,7 +14,17 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 chmod +x "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 
-if [[ -f "$ROOT/Assets/AppIcon.icns" ]]; then
+# Compile native Assets.car + AppIcon.icns via Xcode actool so macOS System Settings, Dock & Finder display the icon
+if [[ -d "$ROOT/Assets/Assets.xcassets" ]] && command -v xcrun >/dev/null 2>&1; then
+  xcrun actool "$ROOT/Assets/Assets.xcassets" \
+    --compile "$APP_BUNDLE/Contents/Resources" \
+    --platform macosx \
+    --minimum-deployment-target 14.0 \
+    --app-icon AppIcon \
+    --output-partial-info-plist "$DIST_DIR/icon-info.plist" >/dev/null 2>&1 || true
+fi
+
+if [[ ! -f "$APP_BUNDLE/Contents/Resources/AppIcon.icns" && -f "$ROOT/Assets/AppIcon.icns" ]]; then
   cp "$ROOT/Assets/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 fi
 
@@ -29,6 +39,8 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << 'EOF'
   <string>Cruxbeam</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
+  <key>CFBundleIconName</key>
+  <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
   <string>com.crispvanelabs.cruxbeam</string>
   <key>CFBundleInfoDictionaryVersion</key>
@@ -38,9 +50,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << 'EOF'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.2.0</string>
+  <string>0.3.0</string>
   <key>CFBundleVersion</key>
-  <string>2</string>
+  <string>3</string>
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
   <key>NSHighResolutionCapable</key>

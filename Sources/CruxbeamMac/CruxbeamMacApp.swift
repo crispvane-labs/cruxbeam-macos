@@ -148,7 +148,7 @@ final class CruxbeamAppDelegate: NSObject, NSApplicationDelegate {
     @objc private func showAboutPanel() {
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationName: "Cruxbeam",
-            .applicationVersion: "0.1.0",
+            .applicationVersion: "0.3.0",
             .credits: NSAttributedString(
                 string: "Crosshair Highlighter for macOS Spreadsheet Apps.\nZero-PII local-first utility. Not affiliated with Microsoft Corporation or Apple Inc."
             )
