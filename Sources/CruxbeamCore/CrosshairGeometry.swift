@@ -105,8 +105,10 @@ public enum CrosshairGeometry {
 }
 
 public enum SpreadsheetWindowPolicy {
+    // Only block known non-spreadsheet gallery/chooser/dialog titles.
+    // Note: empty title ("") and "AXUnknown" subrole are intentionally allowed because
+    // custom-toolbar windows in Excel and Numbers can omit top-level kAXTitleAttribute or subrole.
     private static let blockedTitles: Set<String> = [
-        "",
         "microsoft excel",
         "workbook gallery",
         "gallery",
@@ -128,8 +130,7 @@ public enum SpreadsheetWindowPolicy {
         "AXSystemDialog",
         "AXSheet",
         "AXFloatingWindow",
-        "AXSystemFloatingWindow",
-        "AXUnknown"
+        "AXSystemFloatingWindow"
     ]
 
     private static let blockedFocusedRoles: Set<String> = [
@@ -148,7 +149,7 @@ public enum SpreadsheetWindowPolicy {
         "AXCollection"
     ]
 
-    /// Returns true only when the window is a standard spreadsheet document window
+    /// Returns true when the window is a spreadsheet document window
     /// (excluding Home/Templates galleries, Template Choosers, dialogs, and sheets).
     public static func isSpreadsheetDocumentWindow(title: String?, subrole: String?) -> Bool {
         if let sub = subrole, !sub.isEmpty, blockedSubroles.contains(sub) {
@@ -170,23 +171,56 @@ public enum SpreadsheetWindowPolicy {
     }
 }
 
-/// Pure, unit-tested state machine governing when a crosshair is allowed to render
-/// in a tracked spreadsheet window. Ensures blank new spreadsheets stay clean until
-/// the user clicks, while NEVER wiping a valid user click on the same PID.
+/// Pure, unit-tested state machine governing when a crosshair is allowed to render.
+/// Keeps blank new spreadsheets clean until the user clicks a cell, while protecting
+/// focus-activating clicks (`< 0.85s` old) from being wiped by async app/window activation notifications.
 public struct WindowInteractionState: Equatable, Sendable {
     public private(set) var trackedPID: Int32 = 0
+    public private(set) var trackedWindowToken: Int = 0
     public private(set) var hasUserInteracted: Bool = false
+    public private(set) var lastClickTime: Double = -1000
 
     public init() {}
 
-    public mutating func resetForAppOrWindowChange() {
+    public mutating func recordUserClick(pid: Int32, windowToken: Int = 0, timestamp: Double) {
+        trackedPID = pid
+        if windowToken != 0 {
+            trackedWindowToken = windowToken
+        }
+        hasUserInteracted = true
+        lastClickTime = timestamp
+    }
+
+    public mutating func bindWindowTokenIfUnset(_ windowToken: Int, forPID pid: Int32) {
+        guard trackedPID == pid, trackedWindowToken == 0, windowToken != 0 else { return }
+        trackedWindowToken = windowToken
+    }
+
+    /// Resets interaction state on app switch or new window creation, EXCEPT when a fresh
+    /// focus-activating click just occurred within the last 0.85 seconds.
+    public mutating func resetForAppOrWindowChange(now: Double) {
+        if (now - lastClickTime) < 0.85 {
+            return
+        }
         trackedPID = 0
+        trackedWindowToken = 0
         hasUserInteracted = false
     }
 
-    public mutating func recordUserClick(pid: Int32) {
-        trackedPID = pid
-        hasUserInteracted = true
+    /// Detects switching to a newly opened blank window within the same app (e.g. Cmd+N)
+    /// without wiping edits that merely change the window title ("Untitled" -> "Untitled — Edited").
+    public mutating func reconcileWindowToken(_ windowToken: Int, forPID pid: Int32, now: Double) {
+        guard windowToken != 0 else { return }
+        if trackedPID == pid, trackedWindowToken != 0, trackedWindowToken != windowToken {
+            if (now - lastClickTime) < 0.85 {
+                trackedWindowToken = windowToken
+            } else {
+                trackedWindowToken = windowToken
+                hasUserInteracted = false
+            }
+        } else if trackedPID == pid, trackedWindowToken == 0 {
+            trackedWindowToken = windowToken
+        }
     }
 
     public func canRender(forPID pid: Int32) -> Bool {

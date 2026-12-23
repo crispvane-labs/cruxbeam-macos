@@ -9,13 +9,20 @@ final class CrosshairOverlayView: NSView {
     private var strips: CrosshairStrips?
     private var highlightStyle: HighlightStyle = .systemLightBlue
     private var invertedBackdropImage: CGImage?
+    private var backdropDrawRect: CGRect = .zero
 
     override var isOpaque: Bool { false }
 
-    func update(strips: CrosshairStrips?, style: HighlightStyle, invertedBackdrop: CGImage? = nil) {
+    func update(
+        strips: CrosshairStrips?,
+        style: HighlightStyle,
+        invertedBackdrop: CGImage? = nil,
+        backdropRect: CGRect = .zero
+    ) {
         self.strips = strips
         self.highlightStyle = style
         self.invertedBackdropImage = invertedBackdrop
+        self.backdropDrawRect = backdropRect
         self.needsDisplay = true
     }
 
@@ -38,15 +45,19 @@ final class CrosshairOverlayView: NSView {
 
         case .blackHighlightWhiteText:
             if let cgImg = invertedBackdropImage, let ctx = NSGraphicsContext.current?.cgContext {
+                let targetRect = backdropDrawRect.width > 0 ? backdropDrawRect : bounds
                 for rect in rects {
                     ctx.saveGState()
                     ctx.clip(to: rect)
-                    ctx.draw(cgImg, in: bounds)
+                    ctx.draw(cgImg, in: targetRect)
                     ctx.restoreGState()
                 }
             } else {
+                // High-visibility fallback while async capture settles or if Screen Recording is denied
+                NSColor.black.withAlphaComponent(0.30).setFill()
                 NSColor.black.setStroke()
                 for rect in rects {
+                    rect.fill()
                     let path = NSBezierPath(rect: rect.insetBy(dx: 1.0, dy: 1.0))
                     path.lineWidth = 2.0
                     path.stroke()
@@ -55,15 +66,18 @@ final class CrosshairOverlayView: NSView {
 
         case .whiteHighlightBlackText:
             if let cgImg = invertedBackdropImage, let ctx = NSGraphicsContext.current?.cgContext {
+                let targetRect = backdropDrawRect.width > 0 ? backdropDrawRect : bounds
                 for rect in rects {
                     ctx.saveGState()
                     ctx.clip(to: rect)
-                    ctx.draw(cgImg, in: bounds)
+                    ctx.draw(cgImg, in: targetRect)
                     ctx.restoreGState()
                 }
             } else {
+                NSColor.white.withAlphaComponent(0.18).setFill()
                 NSColor.black.setStroke()
                 for rect in rects {
+                    rect.fill()
                     let path = NSBezierPath(rect: rect.insetBy(dx: 1.0, dy: 1.0))
                     path.lineWidth = 2.0
                     path.stroke()
@@ -79,6 +93,12 @@ final class CrosshairOverlayPanel: NSPanel {
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     private var captureTask: Task<Void, Never>?
     private var latestRequestID: UInt64 = 0
+    private var cachedBackdrop: CGImage?
+    private var cachedBackdropRect: CGRect = .zero
+    private var cachedPID: pid_t = 0
+    private var cachedViewportSize: CGSize = .zero
+
+    var onCaptureHealth: (@MainActor (Bool, String) -> Void)?
 
     init() {
         super.init(
@@ -123,27 +143,45 @@ final class CrosshairOverlayPanel: NSPanel {
             return
         }
 
+        if cachedPID != targetPID || abs(cachedViewportSize.width - localViewport.width) > 2 || abs(cachedViewportSize.height - localViewport.height) > 2 {
+            cachedBackdrop = nil
+            cachedPID = targetPID
+            cachedViewportSize = localViewport.size
+        }
+
         setFrame(viewportCocoa, display: true)
         overlayView.frame = localViewport
 
-        if style == .systemLightBlue || !CGPreflightScreenCaptureAccess() {
+        if style == .systemLightBlue {
             captureTask?.cancel()
             overlayView.update(strips: strips, style: style, invertedBackdrop: nil)
             orderFrontRegardless()
+            onCaptureHealth?(true, "System Light Blue (no capture needed)")
             return
         }
 
+        // CRITICAL FIX: Render and order front SYNCHRONOUSLY immediately using cached backdrop
+        // (or visible fallback) so rapid mouse/AX events never starve visibility!
+        overlayView.update(
+            strips: strips,
+            style: style,
+            invertedBackdrop: cachedBackdrop,
+            backdropRect: cachedBackdropRect
+        )
+        orderFrontRegardless()
+
         latestRequestID &+= 1
         let requestID = latestRequestID
-        let scale = self.backingScaleFactor
+        let scale = max(1.0, self.backingScaleFactor)
         let context = self.ciContext
 
         captureTask?.cancel()
         captureTask = Task { [weak self] in
-            let inverted = await Self.captureInvertedWindowViewport(
+            let outcome = await Self.captureInvertedWindowViewport(
                 targetPID: targetPID,
                 targetWindowQuartz: targetWindowQuartz,
                 viewportQuartz: viewportQuartz,
+                localViewportSize: localViewport.size,
                 scale: scale,
                 style: style,
                 ciContext: context
@@ -151,8 +189,29 @@ final class CrosshairOverlayPanel: NSPanel {
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard let self, self.latestRequestID == requestID else { return }
-                self.overlayView.update(strips: strips, style: style, invertedBackdrop: inverted)
-                self.orderFrontRegardless()
+                switch outcome {
+                case let .inverted(img, drawRect):
+                    self.cachedBackdrop = img
+                    self.cachedBackdropRect = drawRect
+                    self.overlayView.update(
+                        strips: strips,
+                        style: style,
+                        invertedBackdrop: img,
+                        backdropRect: drawRect
+                    )
+                    self.orderFrontRegardless()
+                    self.onCaptureHealth?(true, "Live Window Invert ✓")
+                case .lightSheetNoInvertNeeded:
+                    self.cachedBackdrop = nil
+                    self.overlayView.update(strips: strips, style: style, invertedBackdrop: nil)
+                    self.orderFrontRegardless()
+                    self.onCaptureHealth?(true, "White/Black Frame ✓")
+                case let .deniedOrFailed(reason):
+                    self.cachedBackdrop = nil
+                    self.overlayView.update(strips: strips, style: style, invertedBackdrop: nil)
+                    self.orderFrontRegardless()
+                    self.onCaptureHealth?(false, reason)
+                }
             }
         }
     }
@@ -160,28 +219,34 @@ final class CrosshairOverlayPanel: NSPanel {
     func hideOverlay() {
         captureTask?.cancel()
         latestRequestID &+= 1
+        cachedBackdrop = nil
         overlayView.update(strips: nil, style: .systemLightBlue, invertedBackdrop: nil)
         if isVisible {
             orderOut(nil)
         }
     }
 
-    /// Captures EXCLUSIVELY the single active spreadsheet window via `desktopIndependentWindow`,
-    /// preventing Cmd+Tab app icons, desktop icons, or other apps' windows from ever appearing in the crosshair.
+    private enum CaptureOutcome: Sendable {
+        case inverted(CGImage, CGRect)
+        case lightSheetNoInvertNeeded
+        case deniedOrFailed(String)
+    }
+
+    /// Captures EXCLUSIVELY the single active spreadsheet window via `desktopIndependentWindow`.
     private nonisolated static func captureInvertedWindowViewport(
         targetPID: pid_t,
         targetWindowQuartz: CGRect,
         viewportQuartz: CGRect,
+        localViewportSize: CGSize,
         scale: CGFloat,
         style: HighlightStyle,
         ciContext: CIContext
-    ) async -> CGImage? {
+    ) async -> CaptureOutcome {
         do {
             let shareable = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
             let pidWindows = shareable.windows.filter {
                 $0.owningApplication?.processID == targetPID && $0.isOnScreen && $0.frame.width > 180 && $0.frame.height > 120
             }
-            // Pick the window whose frame best matches targetWindowQuartz
             guard let targetWindow = pidWindows.min(by: { a, b in
                 let da = abs(a.frame.origin.x - targetWindowQuartz.origin.x) + abs(a.frame.origin.y - targetWindowQuartz.origin.y)
                     + abs(a.frame.width - targetWindowQuartz.width) + abs(a.frame.height - targetWindowQuartz.height)
@@ -189,16 +254,21 @@ final class CrosshairOverlayPanel: NSPanel {
                     + abs(b.frame.width - targetWindowQuartz.width) + abs(b.frame.height - targetWindowQuartz.height)
                 return da < db
             }) else {
-                return nil
+                return .deniedOrFailed("Target window not found in ScreenCaptureKit")
             }
 
-            let filter = SCContentFilter(desktopIndependentWindow: targetWindow)
-            let relX = max(0, viewportQuartz.origin.x - targetWindow.frame.origin.x)
-            let relY = max(0, viewportQuartz.origin.y - targetWindow.frame.origin.y)
-            let relW = min(viewportQuartz.width, targetWindow.frame.width - relX)
-            let relH = min(viewportQuartz.height, targetWindow.frame.height - relY)
-            guard relW > 20, relH > 20 else { return nil }
+            let clippedQuartz = viewportQuartz.intersection(targetWindow.frame)
+            guard !clippedQuartz.isNull, !clippedQuartz.isEmpty,
+                  clippedQuartz.width > 20, clippedQuartz.height > 20 else {
+                return .deniedOrFailed("Viewport outside window bounds")
+            }
 
+            let relX = clippedQuartz.origin.x - targetWindow.frame.origin.x
+            let relY = clippedQuartz.origin.y - targetWindow.frame.origin.y
+            let relW = clippedQuartz.width
+            let relH = clippedQuartz.height
+
+            let filter = SCContentFilter(desktopIndependentWindow: targetWindow)
             let config = SCStreamConfiguration()
             config.sourceRect = CGRect(x: relX, y: relY, width: relW, height: relH)
             config.width = max(1, Int((relW * scale).rounded()))
@@ -211,16 +281,26 @@ final class CrosshairOverlayPanel: NSPanel {
 
             if style == .whiteHighlightBlackText {
                 if !isImageMostlyDark(ciInput, ciContext: ciContext) {
-                    return nil
+                    return .lightSheetNoInvertNeeded
                 }
             }
 
-            guard let invertFilter = CIFilter(name: "CIColorInvert") else { return nil }
+            guard let invertFilter = CIFilter(name: "CIColorInvert") else {
+                return .deniedOrFailed("CIColorInvert unavailable")
+            }
             invertFilter.setValue(ciInput, forKey: kCIInputImageKey)
-            guard let invertedCI = invertFilter.outputImage else { return nil }
-            return ciContext.createCGImage(invertedCI, from: invertedCI.extent)
+            guard let invertedCI = invertFilter.outputImage,
+                  let outCG = ciContext.createCGImage(invertedCI, from: invertedCI.extent) else {
+                return .deniedOrFailed("CoreImage render failed")
+            }
+
+            // Map clippedQuartz into local Cocoa overlayView coordinates (bottom-left origin)
+            let drawX = clippedQuartz.origin.x - viewportQuartz.origin.x
+            let drawY = localViewportSize.height - (clippedQuartz.origin.y - viewportQuartz.origin.y) - relH
+            let drawRect = CGRect(x: drawX, y: drawY, width: relW, height: relH)
+            return .inverted(outCG, drawRect)
         } catch {
-            return nil
+            return .deniedOrFailed("Screen Recording denied by macOS — toggle Cruxbeam in System Settings")
         }
     }
 

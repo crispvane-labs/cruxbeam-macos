@@ -18,6 +18,7 @@ final class AppState: ObservableObject {
     @Published var accessibilityTrusted: Bool = AXIsProcessTrusted()
     @Published var screenCaptureTrusted: Bool = CGPreflightScreenCaptureAccess()
     @Published var statusMessage: String = "Add spreadsheet apps with '+' to configure Cruxbeam."
+    @Published var diagnosticLine: String = "Ready — switch to an added spreadsheet app and click a cell."
 
     init() {
         if let data = UserDefaults.standard.data(forKey: Self.defaultsKey),

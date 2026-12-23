@@ -138,10 +138,11 @@ final class CruxbeamCoreTests: XCTestCase {
         XCTAssertFalse(SpreadsheetWindowPolicy.isSpreadsheetDocumentWindow(title: "Template Chooser", subrole: "AXStandardWindow"))
         XCTAssertFalse(SpreadsheetWindowPolicy.isSpreadsheetDocumentWindow(title: "Choose a Template", subrole: "AXDialog"))
         XCTAssertFalse(SpreadsheetWindowPolicy.isSpreadsheetDocumentWindow(title: "Book1", subrole: "AXDialog"))
-        XCTAssertFalse(SpreadsheetWindowPolicy.isSpreadsheetDocumentWindow(title: "", subrole: "AXStandardWindow"))
 
+        // Custom-toolbar document windows in Excel & Numbers may expose empty title or AXUnknown subrole
+        XCTAssertTrue(SpreadsheetWindowPolicy.isSpreadsheetDocumentWindow(title: "", subrole: "AXUnknown"))
         XCTAssertTrue(SpreadsheetWindowPolicy.isSpreadsheetDocumentWindow(title: "Book1", subrole: "AXStandardWindow"))
-        XCTAssertTrue(SpreadsheetWindowPolicy.isSpreadsheetDocumentWindow(title: "Untitled", subrole: "AXStandardWindow"))
+        XCTAssertTrue(SpreadsheetWindowPolicy.isSpreadsheetDocumentWindow(title: "Untitled", subrole: "AXUnknown"))
         XCTAssertTrue(SpreadsheetWindowPolicy.isSpreadsheetDocumentWindow(title: "Budget 2026.xlsx", subrole: "AXStandardWindow"))
 
         XCTAssertFalse(SpreadsheetWindowPolicy.isAllowedFocusedRole("AXButton"))
@@ -150,15 +151,23 @@ final class CruxbeamCoreTests: XCTestCase {
         XCTAssertTrue(SpreadsheetWindowPolicy.isAllowedFocusedRole("AXLayoutArea"))
     }
 
-    func testWindowInteractionStateAllowsRenderImmediatelyAfterClickAndResetsOnAppSwitch() {
+    func testWindowInteractionStateProtectsFocusClickAndResetsOnStaleSwitchOrNewBlankWindow() {
         var state = WindowInteractionState()
         XCTAssertFalse(state.canRender(forPID: 1001))
 
-        state.recordUserClick(pid: 1001)
+        // Focus-activating click at t = 10.0s is NOT wiped by async activation arriving at t = 10.1s
+        state.recordUserClick(pid: 1001, windowToken: 500, timestamp: 10.0)
+        state.resetForAppOrWindowChange(now: 10.1)
         XCTAssertTrue(state.canRender(forPID: 1001))
-        XCTAssertFalse(state.canRender(forPID: 2002))
 
-        state.resetForAppOrWindowChange()
+        // Opening a brand-new blank window (token 501) later at t = 15.0s resets interaction cleanly
+        state.reconcileWindowToken(501, forPID: 1001, now: 15.0)
+        XCTAssertFalse(state.canRender(forPID: 1001))
+
+        // Clicking inside the new window re-enables rendering, and app switch after 2s resets cleanly
+        state.recordUserClick(pid: 1001, windowToken: 501, timestamp: 16.0)
+        XCTAssertTrue(state.canRender(forPID: 1001))
+        state.resetForAppOrWindowChange(now: 18.0)
         XCTAssertFalse(state.canRender(forPID: 1001))
     }
 }

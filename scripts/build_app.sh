@@ -14,7 +14,6 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 chmod +x "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 
-# Compile native Assets.car + AppIcon.icns via Xcode actool so macOS System Settings, Dock & Finder display the icon
 if [[ -d "$ROOT/Assets/Assets.xcassets" ]] && command -v xcrun >/dev/null 2>&1; then
   xcrun actool "$ROOT/Assets/Assets.xcassets" \
     --compile "$APP_BUNDLE/Contents/Resources" \
@@ -50,9 +49,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << 'EOF'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.3.4</string>
+  <string>0.4.0</string>
   <key>CFBundleVersion</key>
-  <string>7</string>
+  <string>8</string>
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
   <key>NSHighResolutionCapable</key>
@@ -61,5 +60,20 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << 'EOF'
 </plist>
 EOF
 
-codesign --force --deep --sign - "$APP_BUNDLE"
+# Zero-PII dynamic identity lookup: prefer Developer ID Application or Apple Development
+# in the local keychain for stable TCC permissions across rebuilds; fall back to ad-hoc (-).
+SIGN_HASH=""
+if command -v security >/dev/null 2>&1; then
+  SIGN_HASH="$(security find-identity -v -p codesigning 2>/dev/null | awk '/"Developer ID Application:/ {print $2; exit}')"
+  if [[ -z "$SIGN_HASH" ]]; then
+    SIGN_HASH="$(security find-identity -v -p codesigning 2>/dev/null | awk '/"Apple Development:/ {print $2; exit}')"
+  fi
+fi
+
+if [[ -n "$SIGN_HASH" ]]; then
+  codesign --force --deep --options runtime --sign "$SIGN_HASH" "$APP_BUNDLE"
+else
+  codesign --force --deep --sign - "$APP_BUNDLE"
+fi
+
 echo "Built $APP_BUNDLE"
