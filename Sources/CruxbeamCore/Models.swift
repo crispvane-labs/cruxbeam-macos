@@ -229,7 +229,6 @@ public struct ShortcutBinding: Codable, Equatable, Hashable, Sendable {
         return command || option || control || isFunctionKey
     }
 
-    ///Compares key + modifiers so duplicate bindings can be detected reliably.
     public func matchesKeyCombo(_ other: ShortcutBinding) -> Bool {
         keyCode == other.keyCode
             && control == other.control
@@ -280,10 +279,20 @@ public struct ShortcutBinding: Codable, Equatable, Hashable, Sendable {
         36: ("↩", "\r"), 37: ("L", "l"), 38: ("J", "j"), 39: ("'", "'"), 40: ("K", "k"),
         41: (";", ";"), 42: ("\\", "\\"), 43: (",", ","), 44: ("/", "/"), 45: ("N", "n"),
         46: ("M", "m"), 47: (".", "."), 48: ("⇥", "\t"), 49: ("Space", " "), 50: ("`", "`"),
+        51: ("⌫", "\u{8}"), 117: ("⌦", "\u{7F}"), 76: ("⌤", "\u{3}"),
+        115: ("↖", "\u{F729}"), 119: ("↘", "\u{F72B}"), 116: ("⇞", "\u{F72C}"), 121: ("⇟", "\u{F72D}"),
         123: ("←", "\u{F702}"), 124: ("→", "\u{F703}"), 125: ("↓", "\u{F701}"), 126: ("↑", "\u{F700}")
     ]
 
-    /// Builds a validated `ShortcutBinding` from a hardware `keyCode`, optional fallback character, and modifiers.
+    private static func asciiLetter(_ characters: String?) -> String? {
+        guard let characters, characters.count == 1, let first = characters.first,
+              first.isASCII, first.isLetter else {
+            return nil
+        }
+        return characters.lowercased()
+    }
+
+    /// Builds a validated `ShortcutBinding` from a hardware `keyCode`, active-layout characters, and modifiers.
     public static func fromKeyEvent(
         keyCode: UInt16,
         charactersIgnoringModifiers: String?,
@@ -299,11 +308,16 @@ public struct ShortcutBinding: Codable, Equatable, Hashable, Sendable {
         if let fn = functionKeyLabels[keyCode], let scalar = UnicodeScalar(fn.scalar) {
             label = fn.label
             equiv = String(Character(scalar))
+        } else if let letter = asciiLetter(charactersIgnoringModifiers) {
+            // Prefer the active keyboard layout letter (e.g., AZERTY key code 0 is "Q", not "A").
+            label = letter.uppercased()
+            equiv = letter
         } else if let known = ansiKeyTable[keyCode] {
             label = known.label
             equiv = known.equiv
         } else if let raw = charactersIgnoringModifiers?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  let first = raw.first {
+                  let first = raw.first,
+                  first.unicodeScalars.allSatisfy({ $0.value > 0x20 && $0.value != 0x7F && !(0xE000...0xF8FF).contains($0.value) }) {
             label = String(first).uppercased()
             equiv = String(first).lowercased()
         } else {
@@ -343,12 +357,31 @@ public enum SpreadsheetAppCatalog {
         "com.tadviewer.tad"
     ]
 
+    /// Multi-document office suites that share one bundle ID across Writer/Presentation/Calc modules.
+    /// These require positive spreadsheet evidence in the active window title to activate.
+    private static let multiDocumentSuites: Set<String> = [
+        "org.libreoffice.script",
+        "org.openoffice.script",
+        "org.neooffice.neooffice",
+        "com.collabora.libreoffice-free",
+        "com.collabora.office",
+        "asc.onlyoffice.onlyoffice",
+        "com.kingsoft.wpsoffice.mac"
+    ]
+
     public static func isSupportedSpreadsheetApp(bundleIdentifier: String?) -> Bool {
         guard let raw = bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
               !raw.isEmpty else {
             return false
         }
         return supportedBundleIdentifiers.contains(raw)
+    }
+
+    public static func isMultiDocumentSuite(bundleIdentifier: String?) -> Bool {
+        guard let raw = bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
+            return false
+        }
+        return multiDocumentSuites.contains(raw)
     }
 
     public static func isMicrosoftExcel(bundleIdentifier: String?) -> Bool {
@@ -364,6 +397,24 @@ public enum SpreadsheetAppCatalog {
         }
         return raw == "com.apple.numbers" || raw == "com.apple.iwork.numbers"
     }
+
+    public static func canonicalDisplayName(bundleIdentifier: String) -> String? {
+        if isMicrosoftExcel(bundleIdentifier: bundleIdentifier) { return "Microsoft Excel" }
+        if isAppleNumbers(bundleIdentifier: bundleIdentifier) { return "Numbers" }
+        switch bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "org.libreoffice.script": return "LibreOffice"
+        case "org.openoffice.script": return "OpenOffice"
+        case "org.neooffice.neooffice": return "NeoOffice"
+        case "com.collabora.libreoffice-free", "com.collabora.office": return "Collabora Office"
+        case "asc.onlyoffice.onlyoffice": return "ONLYOFFICE"
+        case "com.kingsoft.wpsoffice.mac": return "WPS Office"
+        case "org.gnome.gnumeric": return "Gnumeric"
+        case "com.tablecruncher.tablecruncher": return "Tablecruncher"
+        case "com.moderncsv.moderncsv": return "Modern CSV"
+        case "com.tadviewer.tad": return "Tad"
+        default: return nil
+        }
+    }
 }
 
 public struct TrackedApp: Codable, Identifiable, Equatable, Sendable {
@@ -371,6 +422,12 @@ public struct TrackedApp: Codable, Identifiable, Equatable, Sendable {
     public var displayName: String
     public var bundlePath: String
     public var isEnabled: Bool
+
+    /// Persist only bundle identifier and enabled flag so local filesystem paths are never stored in UserDefaults.
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case isEnabled
+    }
 
     public var isSupportedSpreadsheet: Bool {
         SpreadsheetAppCatalog.isSupportedSpreadsheetApp(bundleIdentifier: id)
@@ -381,6 +438,25 @@ public struct TrackedApp: Codable, Identifiable, Equatable, Sendable {
         self.displayName = displayName
         self.bundlePath = bundlePath
         self.isEnabled = isEnabled
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let bundleIdentifier = try container.decode(String.self, forKey: .id)
+        let eligible = SpreadsheetAppCatalog.isSupportedSpreadsheetApp(bundleIdentifier: bundleIdentifier)
+        let decodedEnabled = (try? container.decodeIfPresent(Bool.self, forKey: .isEnabled)) ?? true
+        self.init(
+            bundleIdentifier: bundleIdentifier,
+            displayName: SpreadsheetAppCatalog.canonicalDisplayName(bundleIdentifier: bundleIdentifier) ?? bundleIdentifier,
+            bundlePath: "",
+            isEnabled: eligible ? decodedEnabled : false
+        )
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(isEnabled, forKey: .isEnabled)
     }
 
     public static let microsoftExcelPreset = TrackedApp(
@@ -404,7 +480,7 @@ public struct CrosshairSettings: Codable, Equatable, Sendable {
     public var appearanceMode: AppearanceMode // Applies strictly to Cruxbeam windows
     public var trackedApps: [TrackedApp]
     public var launchAtLogin: Bool
-    /// User-configured shortcut bindings keyed by `ShortcutAction.rawValue`. Empty (`[:]`) by default!
+    /// User-configured shortcut bindings keyed by `ShortcutAction.rawValue`. Empty (`[:]`) by default.
     public var shortcutMappings: [String: ShortcutBinding]
 
     public init(
@@ -421,26 +497,43 @@ public struct CrosshairSettings: Codable, Equatable, Sendable {
         self.trackedApps = trackedApps
         self.launchAtLogin = launchAtLogin
         self.shortcutMappings = shortcutMappings
+        sanitizePersistedState()
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
-        self.highlightStyle = try c.decodeIfPresent(HighlightStyle.self, forKey: .highlightStyle) ?? .systemLightBlue
-        self.appearanceMode = try c.decodeIfPresent(AppearanceMode.self, forKey: .appearanceMode) ?? .auto
-        self.trackedApps = try c.decodeIfPresent([TrackedApp].self, forKey: .trackedApps) ?? []
-        self.launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? false
-        self.shortcutMappings = try c.decodeIfPresent([String: ShortcutBinding].self, forKey: .shortcutMappings) ?? [:]
+        // Resilient per-field decoding: one unreadable value never erases all other user preferences.
+        func value<T: Decodable>(_ key: CodingKeys, default fallback: T) -> T {
+            ((try? c.decodeIfPresent(T.self, forKey: key)) ?? nil) ?? fallback
+        }
+        self.enabled = value(.enabled, default: true)
+        self.highlightStyle = value(.highlightStyle, default: .systemLightBlue)
+        self.appearanceMode = value(.appearanceMode, default: .auto)
+        self.trackedApps = value(.trackedApps, default: [])
+        self.launchAtLogin = value(.launchAtLogin, default: false)
+        self.shortcutMappings = value(.shortcutMappings, default: [String: ShortcutBinding]())
+        sanitizePersistedState()
     }
 
     public static let `default` = CrosshairSettings()
 
     public func shortcut(for action: ShortcutAction) -> ShortcutBinding? {
-        shortcutMappings[action.rawValue]
+        guard let binding = shortcutMappings[action.rawValue], binding.isValidShortcut else {
+            return nil
+        }
+        return binding
     }
 
-    /// Assigns `binding` to `action` (or clears when `binding == nil`), automatically unbinding any
-    /// conflicting action that previously held the exact same key combination and returning that displaced action.
+    /// Drops tampered or invalid shortcut entries and force-disables non-spreadsheet tracked apps.
+    public mutating func sanitizePersistedState() {
+        shortcutMappings = shortcutMappings.filter { key, binding in
+            ShortcutAction(rawValue: key) != nil && binding.isValidShortcut
+        }
+        for idx in trackedApps.indices where !trackedApps[idx].isSupportedSpreadsheet {
+            trackedApps[idx].isEnabled = false
+        }
+    }
+
     @discardableResult
     public mutating func setShortcut(_ binding: ShortcutBinding?, for action: ShortcutAction) -> ShortcutAction? {
         guard let binding else {
@@ -471,7 +564,10 @@ public struct CrosshairSettings: Codable, Equatable, Sendable {
         if let idx = trackedApps.firstIndex(where: { $0.id.caseInsensitiveCompare(trimmedID) == .orderedSame }) {
             trackedApps[idx].displayName = app.displayName
             trackedApps[idx].bundlePath = app.bundlePath
-            trackedApps[idx].isEnabled = eligible ? true : false
+            // Preserve an explicit Paused state when the same spreadsheet is re-added; force non-spreadsheets inactive.
+            if !eligible {
+                trackedApps[idx].isEnabled = false
+            }
         } else {
             trackedApps.append(
                 TrackedApp(
@@ -507,13 +603,12 @@ public struct CrosshairSettings: Codable, Equatable, Sendable {
               SpreadsheetAppCatalog.isSupportedSpreadsheetApp(bundleIdentifier: bid) else {
             return false
         }
-        let targetIsNumbers = SpreadsheetAppCatalog.isAppleNumbers(bundleIdentifier: bid)
-        return trackedApps.contains { item in
-            guard item.isEnabled else { return false }
-            if item.id.caseInsensitiveCompare(bid) == .orderedSame {
-                return true
-            }
-            return targetIsNumbers && SpreadsheetAppCatalog.isAppleNumbers(bundleIdentifier: item.id)
+        // An exact bundle ID entry decides on its own so pausing it is never undone by an enabled alias.
+        if let exact = trackedApps.first(where: { $0.id.caseInsensitiveCompare(bid) == .orderedSame }) {
+            return exact.isEnabled
+        }
+        return SpreadsheetAppCatalog.isAppleNumbers(bundleIdentifier: bid) && trackedApps.contains {
+            $0.isEnabled && SpreadsheetAppCatalog.isAppleNumbers(bundleIdentifier: $0.id)
         }
     }
 }

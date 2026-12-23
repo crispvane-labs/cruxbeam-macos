@@ -11,7 +11,6 @@ final class AppState: ObservableObject {
     @Published var settings: CrosshairSettings {
         didSet {
             persist()
-            applyWindowAppearance()
         }
     }
 
@@ -19,6 +18,7 @@ final class AppState: ObservableObject {
     @Published var screenCaptureTrusted: Bool = CGPreflightScreenCaptureAccess()
     @Published var activeForegroundBundleID: String? = nil
     @Published var isRecordingShortcut: Bool = false
+    @Published var rejectedShortcuts: Set<ShortcutAction> = []
     @Published var statusMessage: String = "No shortcut keys assigned by default. Use Settings → Shortcut Mapping to customize."
     @Published var diagnosticLine: String = "Ready — switch to an added spreadsheet app and select a cell."
 
@@ -31,23 +31,12 @@ final class AppState: ObservableObject {
         } else {
             self.settings = .default
         }
-        applyWindowAppearance()
+        persist()
     }
 
     func persist() {
         if let data = try? JSONEncoder().encode(settings) {
             UserDefaults.standard.set(data, forKey: Self.defaultsKey)
-        }
-    }
-
-    func applyWindowAppearance() {
-        switch settings.appearanceMode {
-        case .auto:
-            NSApp?.appearance = nil
-        case .light:
-            NSApp?.appearance = NSAppearance(named: .aqua)
-        case .dark:
-            NSApp?.appearance = NSAppearance(named: .darkAqua)
         }
     }
 
@@ -74,11 +63,20 @@ final class AppState: ObservableObject {
     }
 
     func resetToDefaults() {
+        var loginUnregisterWarning = false
         if settings.launchAtLogin {
-            try? SMAppService.mainApp.unregister()
+            do {
+                try SMAppService.mainApp.unregister()
+            } catch {
+                loginUnregisterWarning = true
+            }
         }
         settings = .default
-        statusMessage = "Defaults restored. Zero shortcuts assigned by default."
+        if loginUnregisterWarning {
+            statusMessage = "Defaults restored (zero shortcuts). Launch at Login could not be unregistered automatically."
+        } else {
+            statusMessage = "Defaults restored. Zero shortcuts assigned by default."
+        }
     }
 
     func toggleLaunchAtLogin() {
@@ -92,7 +90,7 @@ final class AppState: ObservableObject {
             settings.launchAtLogin = target
             statusMessage = target ? "Launch at Login enabled." : "Launch at Login disabled."
         } catch {
-            statusMessage = "Move Cruxbeam.app to /Applications to enable Launch at Login."
+            statusMessage = "Unable to update Launch at Login (\(error.localizedDescription)). Ensure Cruxbeam.app is in /Applications."
         }
     }
 
@@ -136,7 +134,7 @@ final class AppState: ObservableObject {
                 TrackedApp(
                     bundleIdentifier: bundleID,
                     displayName: displayName,
-                    bundlePath: url.path,
+                    bundlePath: "",
                     isEnabled: isSpreadsheet
                 )
             )

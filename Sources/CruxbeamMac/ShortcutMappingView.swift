@@ -5,14 +5,29 @@ import SwiftUI
 @MainActor
 final class ShortcutRecorderController: ObservableObject {
     @Published var recordingAction: ShortcutAction? = nil
-    @Published var feedbackMessage: String = "No shortcuts are assigned by default. Click 'Assign Shortcut' on any function below to record a key combination."
+    @Published var feedbackMessage: String = "No shortcuts are assigned by default. Click 'Assign Shortcut' on any function below to record a key combination." {
+        didSet { announce(feedbackMessage) }
+    }
 
     private var localKeyMonitor: Any? = nil
+    private var resignKeyObserver: NSObjectProtocol?
     private weak var boundAppState: AppState?
 
     func attach(to appState: AppState) {
         self.boundAppState = appState
         guard localKeyMonitor == nil else { return }
+
+        // Closing the window or switching apps ends recording so global hotkeys are never left suspended.
+        resignKeyObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResignKeyNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.recordingAction != nil, let appState = self.boundAppState else { return }
+                self.cancelRecording(appState: appState)
+            }
+        }
 
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, let targetAction = self.recordingAction, let appState = self.boundAppState else {
@@ -24,7 +39,6 @@ final class ShortcutRecorderController: ObservableObject {
                 return nil
             }
 
-            // Escape cancels active recording
             if keyCode == 53 {
                 self.recordingAction = nil
                 appState.isRecordingShortcut = false
@@ -38,7 +52,6 @@ final class ShortcutRecorderController: ObservableObject {
             let hasCtrl = flags.contains(.control)
             let hasShift = flags.contains(.shift)
 
-            // Bare Delete / Forward Delete clears the binding
             if (keyCode == 51 || keyCode == 117) && !hasCmd && !hasOpt && !hasCtrl && !hasShift {
                 appState.settings.setShortcut(nil, for: targetAction)
                 self.recordingAction = nil
@@ -86,12 +99,28 @@ final class ShortcutRecorderController: ObservableObject {
         appState.isRecordingShortcut = false
     }
 
+    private func announce(_ message: String) {
+        let focusElement: Any = NSApplication.shared.mainWindow.map { $0 as Any } ?? NSApplication.shared
+        NSAccessibility.post(
+            element: focusElement,
+            notification: .announcementRequested,
+            userInfo: [
+                .announcement: message,
+                .priority: NSAccessibilityPriorityLevel.high.rawValue
+            ]
+        )
+    }
+
     func detach() {
         recordingAction = nil
         boundAppState?.isRecordingShortcut = false
         if let monitor = localKeyMonitor {
             NSEvent.removeMonitor(monitor)
             localKeyMonitor = nil
+        }
+        if let observer = resignKeyObserver {
+            NotificationCenter.default.removeObserver(observer)
+            resignKeyObserver = nil
         }
     }
 }
@@ -108,6 +137,14 @@ struct ShortcutMappingView: View {
 
     private var textColor: Color {
         colorScheme == .dark ? .white : .black
+    }
+
+    private var preferredColorScheme: ColorScheme? {
+        switch appState.settings.appearanceMode {
+        case .auto: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
     }
 
     private func filteredActions(in category: ShortcutCategory) -> [ShortcutAction] {
@@ -145,6 +182,7 @@ struct ShortcutMappingView: View {
         .frame(minWidth: 560, idealWidth: 600, minHeight: 580)
         .background(windowBackground.ignoresSafeArea())
         .foregroundStyle(textColor)
+        .preferredColorScheme(preferredColorScheme)
         .onAppear {
             recorder.attach(to: appState)
         }
@@ -215,6 +253,15 @@ struct ShortcutMappingView: View {
         }
     }
 
+    private func statusText(for action: ShortcutAction, binding: ShortcutBinding?) -> String {
+        guard let binding else {
+            return "\(action.scope.scopeDescription) • Unassigned"
+        }
+        let assigned = "\(action.scope.scopeDescription) • Assigned: \(binding.displayString)"
+        guard appState.rejectedShortcuts.contains(action) else { return assigned }
+        return assigned + " • Not active: macOS refused it, try another"
+    }
+
     private func actionRow(for action: ShortcutAction) -> some View {
         let currentBinding = appState.settings.shortcut(for: action)
         let isRecordingThis = (recorder.recordingAction == action)
@@ -224,7 +271,7 @@ struct ShortcutMappingView: View {
                 Text(action.displayTitle)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(textColor)
-                Text("\(action.scope.scopeDescription) • \(currentBinding.map { "Assigned: \($0.displayString)" } ?? "Unassigned")")
+                Text(statusText(for: action, binding: currentBinding))
                     .font(.system(size: 11))
                     .foregroundStyle(textColor)
             }
@@ -247,6 +294,7 @@ struct ShortcutMappingView: View {
                 ) {
                     recorder.beginRecording(action, appState: appState)
                 }
+                .accessibilityLabel("Change shortcut for \(action.displayTitle), now \(binding.displayString)")
                 MonochromeButton(
                     title: "Clear",
                     isSelected: false,
@@ -255,6 +303,7 @@ struct ShortcutMappingView: View {
                     appState.settings.setShortcut(nil, for: action)
                     recorder.feedbackMessage = "Cleared shortcut for '\(action.displayTitle)'."
                 }
+                .accessibilityLabel("Clear shortcut for \(action.displayTitle)")
             } else {
                 MonochromeButton(
                     title: "Assign Shortcut",
@@ -263,6 +312,7 @@ struct ShortcutMappingView: View {
                 ) {
                     recorder.beginRecording(action, appState: appState)
                 }
+                .accessibilityLabel("Assign shortcut to \(action.displayTitle)")
             }
         }
         .padding(10)

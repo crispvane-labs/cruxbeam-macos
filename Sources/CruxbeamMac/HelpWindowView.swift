@@ -3,10 +3,12 @@ import SwiftUI
 
 struct HelpWindowView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject var appState: AppState
     @State var searchText: String = ""
     @State var selectedTopic: HelpTopic?
 
-    init(initialTopic: HelpTopic? = nil) {
+    init(appState: AppState, initialTopic: HelpTopic? = nil) {
+        self.appState = appState
         _selectedTopic = State(initialValue: initialTopic)
     }
 
@@ -16,6 +18,14 @@ struct HelpWindowView: View {
 
     private var textColor: Color {
         colorScheme == .dark ? .white : .black
+    }
+
+    private var preferredColorScheme: ColorScheme? {
+        switch appState.settings.appearanceMode {
+        case .auto: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
     }
 
     private var matchingTopics: [HelpTopic] {
@@ -73,9 +83,13 @@ struct HelpWindowView: View {
                 }
             }
         }
+        .onChange(of: searchText) { _, _ in
+            selectedTopic = nil
+        }
         .padding(20)
         .frame(minWidth: 420, idealWidth: 460, minHeight: 420)
         .background(windowBackground.ignoresSafeArea())
         .foregroundStyle(textColor)
+        .preferredColorScheme(preferredColorScheme)
     }
 }

@@ -11,6 +11,7 @@ final class CrosshairOverlayView: NSView {
     private var invertedBackdropImage: CGImage?
     private var backdropDrawRect: CGRect = .zero
     private var showFallbackWithoutBackdrop: Bool = false
+    private var drawStripOutline: Bool = false
 
     override var isOpaque: Bool { false }
 
@@ -19,13 +20,15 @@ final class CrosshairOverlayView: NSView {
         style: HighlightStyle,
         invertedBackdrop: CGImage? = nil,
         backdropRect: CGRect = .zero,
-        showFallbackWithoutBackdrop: Bool = false
+        showFallbackWithoutBackdrop: Bool = false,
+        drawStripOutline: Bool = false
     ) {
         self.strips = strips
         self.highlightStyle = style
         self.invertedBackdropImage = invertedBackdrop
         self.backdropDrawRect = backdropRect
         self.showFallbackWithoutBackdrop = showFallbackWithoutBackdrop
+        self.drawStripOutline = drawStripOutline
         self.needsDisplay = true
     }
 
@@ -72,6 +75,12 @@ final class CrosshairOverlayView: NSView {
                     ctx.clip(to: rect)
                     ctx.draw(cgImg, in: targetRect)
                     ctx.restoreGState()
+                    if drawStripOutline {
+                        NSColor.black.setStroke()
+                        let path = NSBezierPath(rect: rect.insetBy(dx: 0.75, dy: 0.75))
+                        path.lineWidth = 1.5
+                        path.stroke()
+                    }
                 }
             } else if showFallbackWithoutBackdrop {
                 NSColor.black.setStroke()
@@ -93,11 +102,17 @@ final class CrosshairOverlayPanel: NSPanel {
     private var latestRequestID: UInt64 = 0
     private var cachedBackdrop: CGImage?
     private var cachedBackdropRect: CGRect = .zero
+    private var cachedDrawOutline: Bool = false
     private var cachedWindowID: CGWindowID = 0
     private var cachedPID: pid_t = 0
     private var cachedViewportSize: CGSize = .zero
     private var cachedExcelCellKey: String = ""
     private var cachedExcelDetected: ExcelGridDetector.DetectedCell?
+    private var captureInFlight = false
+    private var isParked = false
+
+    /// Whether the panel already reflects, or is about to reflect, the last `show(...)` request.
+    var isCurrent: Bool { isVisible || isParked || captureInFlight }
 
     var onCaptureHealth: (@MainActor (Bool, String) -> Void)?
 
@@ -116,6 +131,8 @@ final class CrosshairOverlayPanel: NSPanel {
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
         hidesOnDeactivate = false
         contentView = overlayView
+        // Keep crosshair appearance constant regardless of Cruxbeam Settings Light/Dark mode.
+        appearance = NSAppearance(named: .aqua)
     }
 
     func show(
@@ -127,8 +144,15 @@ final class CrosshairOverlayPanel: NSPanel {
         selectionCocoa: CGRect,
         style: HighlightStyle,
         isExcelMode: Bool = false,
-        excelCellRef: String? = nil
+        excelCellRef: String? = nil,
+        excelHasEstimate: Bool = false
     ) {
+        // Invalidate any earlier capture upfront so stale frames can never repaint over this request.
+        captureTask?.cancel()
+        latestRequestID &+= 1
+        captureInFlight = false
+        isParked = false
+
         guard viewportCocoa.width > 50, viewportCocoa.height > 50 else {
             hideOverlay()
             return
@@ -142,11 +166,16 @@ final class CrosshairOverlayPanel: NSPanel {
             height: selectionCocoa.size.height
         )
 
+        if isVisible && (cachedPID != targetPID || cachedWindowID != targetWindowID) {
+            orderOut(nil)
+        }
+
         if cachedPID != targetPID
-            || (targetWindowID != 0 && cachedWindowID != 0 && cachedWindowID != targetWindowID)
+            || cachedWindowID != targetWindowID
             || abs(cachedViewportSize.width - localViewport.width) > 2
             || abs(cachedViewportSize.height - localViewport.height) > 2 {
             cachedBackdrop = nil
+            cachedDrawOutline = false
             cachedExcelDetected = nil
             cachedExcelCellKey = ""
             cachedPID = targetPID
@@ -155,9 +184,16 @@ final class CrosshairOverlayPanel: NSPanel {
         }
 
         let excelKey = "\(targetPID):\(targetWindowID):\(excelCellRef ?? "")"
+        let screenCapturePermitted = CGPreflightScreenCaptureAccess()
         let initialStrips: CrosshairStrips? = {
-            if isExcelMode, excelKey == cachedExcelCellKey, let det = cachedExcelDetected {
-                return Self.computeExcelStrips(detected: det, containerSize: localViewport.size)
+            if isExcelMode {
+                return excelStrips(
+                    detected: nil,
+                    captureSucceeded: false,
+                    cacheKey: excelKey,
+                    estimate: excelHasEstimate && !screenCapturePermitted ? fallbackLocalSelection : nil,
+                    viewport: localViewport
+                )
             }
             return CrosshairGeometry.computeStrips(viewport: localViewport, selection: fallbackLocalSelection)
         }()
@@ -165,13 +201,11 @@ final class CrosshairOverlayPanel: NSPanel {
         setFrame(viewportCocoa, display: true)
         overlayView.frame = localViewport
 
-        // Non-Excel System Light Blue requires zero ScreenCaptureKit work
         if style == .systemLightBlue && !isExcelMode {
             guard let strips = initialStrips else {
                 hideOverlay()
                 return
             }
-            captureTask?.cancel()
             overlayView.update(
                 strips: strips,
                 style: style,
@@ -183,14 +217,11 @@ final class CrosshairOverlayPanel: NSPanel {
             return
         }
 
-        let screenCapturePermitted = CGPreflightScreenCaptureAccess()
-
         if !screenCapturePermitted {
             guard let strips = initialStrips else {
                 hideOverlay()
                 return
             }
-            captureTask?.cancel()
             overlayView.update(
                 strips: strips,
                 style: style,
@@ -202,25 +233,23 @@ final class CrosshairOverlayPanel: NSPanel {
             return
         }
 
-        // If we already have a warm backdrop for this exact window (or System Light Blue in Excel with cached cell),
-        // draw immediately without any grey translucent flash while the fresh async frame captures.
         if let strips = initialStrips, (cachedBackdrop != nil || style == .systemLightBlue) {
             overlayView.update(
                 strips: strips,
                 style: style,
                 invertedBackdrop: style == .systemLightBlue ? nil : cachedBackdrop,
                 backdropRect: cachedBackdropRect,
-                showFallbackWithoutBackdrop: false
+                showFallbackWithoutBackdrop: false,
+                drawStripOutline: cachedDrawOutline
             )
             orderFrontRegardless()
         }
 
-        latestRequestID &+= 1
         let requestID = latestRequestID
         let scale = max(1.0, self.backingScaleFactor)
         let context = self.ciContext
 
-        captureTask?.cancel()
+        captureInFlight = true
         captureTask = Task { [weak self] in
             let outcome = await Self.captureSingleSpreadsheetWindow(
                 targetPID: targetPID,
@@ -236,28 +265,40 @@ final class CrosshairOverlayPanel: NSPanel {
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard let self, self.latestRequestID == requestID else { return }
+                self.captureInFlight = false
 
                 let resolvedStrips: CrosshairStrips? = {
                     if isExcelMode {
-                        if let det = outcome.excelDetected {
-                            self.cachedExcelDetected = det
+                        if let detected = outcome.excelDetected {
+                            self.cachedExcelDetected = detected
                             self.cachedExcelCellKey = excelKey
-                            return Self.computeExcelStrips(detected: det, containerSize: localViewport.size)
-                        } else if excelKey == self.cachedExcelCellKey, let cachedDet = self.cachedExcelDetected {
-                            return Self.computeExcelStrips(detected: cachedDet, containerSize: localViewport.size)
                         }
+                        return self.excelStrips(
+                            detected: outcome.excelDetected,
+                            captureSucceeded: outcome.captured,
+                            cacheKey: excelKey,
+                            estimate: excelHasEstimate ? fallbackLocalSelection : nil,
+                            viewport: localViewport
+                        )
                     }
                     return CrosshairGeometry.computeStrips(viewport: localViewport, selection: fallbackLocalSelection)
                 }()
 
                 guard let strips = resolvedStrips else {
                     self.hideOverlay()
+                    self.isParked = true
+                    if case let .deniedOrFailed(reason) = outcome.visual {
+                        self.onCaptureHealth?(false, reason)
+                    } else {
+                        self.onCaptureHealth?(true, "Active cell is outside the visible grid")
+                    }
                     return
                 }
 
                 switch outcome.visual {
                 case .lightBlueReady:
                     self.cachedBackdrop = nil
+                    self.cachedDrawOutline = false
                     self.overlayView.update(
                         strips: strips,
                         style: .systemLightBlue,
@@ -270,29 +311,36 @@ final class CrosshairOverlayPanel: NSPanel {
                 case let .inverted(img, drawRect):
                     self.cachedBackdrop = img
                     self.cachedBackdropRect = drawRect
+                    self.cachedDrawOutline = false
                     self.overlayView.update(
                         strips: strips,
                         style: style,
                         invertedBackdrop: img,
                         backdropRect: drawRect,
-                        showFallbackWithoutBackdrop: false
+                        showFallbackWithoutBackdrop: false,
+                        drawStripOutline: false
                     )
                     self.orderFrontRegardless()
                     self.onCaptureHealth?(true, isExcelMode ? "Excel Live Invert ✓" : "Live Window Invert ✓")
 
-                case .lightSheetNoInvertNeeded:
-                    self.cachedBackdrop = nil
+                case let .capturedLightSheet(img, drawRect):
+                    self.cachedBackdrop = img
+                    self.cachedBackdropRect = drawRect
+                    self.cachedDrawOutline = true
                     self.overlayView.update(
                         strips: strips,
                         style: style,
-                        invertedBackdrop: nil,
-                        showFallbackWithoutBackdrop: true
+                        invertedBackdrop: img,
+                        backdropRect: drawRect,
+                        showFallbackWithoutBackdrop: false,
+                        drawStripOutline: true
                     )
                     self.orderFrontRegardless()
                     self.onCaptureHealth?(true, "White/Black Frame ✓")
 
                 case let .deniedOrFailed(reason):
                     self.cachedBackdrop = nil
+                    self.cachedDrawOutline = false
                     self.overlayView.update(
                         strips: strips,
                         style: style,
@@ -309,10 +357,38 @@ final class CrosshairOverlayPanel: NSPanel {
     func hideOverlay() {
         captureTask?.cancel()
         latestRequestID &+= 1
+        captureInFlight = false
+        isParked = false
         cachedBackdrop = nil
+        cachedDrawOutline = false
         overlayView.update(strips: nil, style: .systemLightBlue, invertedBackdrop: nil)
         if isVisible {
             orderOut(nil)
+        }
+    }
+
+    private func excelStrips(
+        detected: ExcelGridDetector.DetectedCell?,
+        captureSucceeded: Bool,
+        cacheKey: String,
+        estimate: CGRect?,
+        viewport: CGRect
+    ) -> CrosshairStrips? {
+        let cached = cacheKey == cachedExcelCellKey ? cachedExcelDetected : nil
+        switch ExcelPlacement.resolve(
+            captureSucceeded: captureSucceeded,
+            hasDetectedCell: detected != nil,
+            cacheMatchesCell: cached != nil,
+            hasEstimate: estimate != nil
+        ) {
+        case .detected:
+            return detected.flatMap { Self.computeExcelStrips(detected: $0, containerSize: viewport.size) }
+        case .cached:
+            return cached.flatMap { Self.computeExcelStrips(detected: $0, containerSize: viewport.size) }
+        case .estimate:
+            return estimate.flatMap { CrosshairGeometry.computeStrips(viewport: viewport, selection: $0) }
+        case .hide:
+            return nil
         }
     }
 
@@ -338,16 +414,18 @@ final class CrosshairOverlayPanel: NSPanel {
     private enum VisualOutcome: Sendable {
         case lightBlueReady
         case inverted(CGImage, CGRect)
-        case lightSheetNoInvertNeeded
+        case capturedLightSheet(CGImage, CGRect)
         case deniedOrFailed(String)
     }
 
     private struct CaptureResult: Sendable {
+        var captured = false
         let visual: VisualOutcome
         let excelDetected: ExcelGridDetector.DetectedCell?
     }
 
-    /// Captures EXCLUSIVELY the single active foreground spreadsheet window via `desktopIndependentWindow`.
+    /// Captures EXCLUSIVELY the single active foreground spreadsheet window via `desktopIndependentWindow`,
+    /// failing closed if ScreenCaptureKit cannot match the exact window ID.
     private nonisolated static func captureSingleSpreadsheetWindow(
         targetPID: pid_t,
         targetWindowID: CGWindowID,
@@ -366,20 +444,16 @@ final class CrosshairOverlayPanel: NSPanel {
                     && $0.frame.width > 180 && $0.frame.height > 120
             }
 
-            let matchedWindow: SCWindow? = {
-                if targetWindowID != 0, let exact = pidWindows.first(where: { $0.windowID == targetWindowID }) {
-                    return exact
-                }
-                return pidWindows.min(by: { a, b in
-                    let da = abs(a.frame.origin.x - targetWindowQuartz.origin.x) + abs(a.frame.origin.y - targetWindowQuartz.origin.y)
-                        + abs(a.frame.width - targetWindowQuartz.width) + abs(a.frame.height - targetWindowQuartz.height)
-                    let db = abs(b.frame.origin.x - targetWindowQuartz.origin.x) + abs(b.frame.origin.y - targetWindowQuartz.origin.y)
-                        + abs(b.frame.width - targetWindowQuartz.width) + abs(b.frame.height - targetWindowQuartz.height)
-                    return da < db
-                })
-            }()
-
-            guard let targetWindow = matchedWindow else {
+            let candidates = pidWindows.map {
+                SpreadsheetWindowPolicy.WindowCandidate(id: $0.windowID, frame: $0.frame)
+            }
+            let matchedWindowID = SpreadsheetWindowPolicy.resolveActiveWindowID(
+                targetWindowID: targetWindowID,
+                targetRect: targetWindowQuartz,
+                candidates: candidates
+            )
+            guard let windowID = matchedWindowID,
+                  let targetWindow = pidWindows.first(where: { $0.windowID == windowID }) else {
                 return CaptureResult(visual: .deniedOrFailed("Target spreadsheet window not found"), excelDetected: nil)
             }
 
@@ -419,30 +493,35 @@ final class CrosshairOverlayPanel: NSPanel {
                 : nil
 
             if style == .systemLightBlue {
-                return CaptureResult(visual: .lightBlueReady, excelDetected: excelCell)
-            }
-
-            let ciInput = CIImage(cgImage: rawImage)
-            if style == .whiteHighlightBlackText && !isImageMostlyDark(ciInput, ciContext: ciContext) {
-                return CaptureResult(visual: .lightSheetNoInvertNeeded, excelDetected: excelCell)
-            }
-
-            guard let invertFilter = CIFilter(name: "CIColorInvert") else {
-                return CaptureResult(visual: .deniedOrFailed("CIColorInvert unavailable"), excelDetected: excelCell)
-            }
-            invertFilter.setValue(ciInput, forKey: kCIInputImageKey)
-            guard let invertedCI = invertFilter.outputImage,
-                  let outCG = ciContext.createCGImage(invertedCI, from: invertedCI.extent) else {
-                return CaptureResult(visual: .deniedOrFailed("CoreImage render failed"), excelDetected: excelCell)
+                return CaptureResult(captured: true, visual: .lightBlueReady, excelDetected: excelCell)
             }
 
             let drawX = clippedQuartz.origin.x - viewportQuartz.origin.x
             let drawY = localViewportSize.height - (clippedQuartz.origin.y - viewportQuartz.origin.y) - relH
             let drawRect = CGRect(x: drawX, y: drawY, width: relW, height: relH)
-            return CaptureResult(visual: .inverted(outCG, drawRect), excelDetected: excelCell)
+
+            let ciInput = CIImage(cgImage: rawImage)
+            if style == .whiteHighlightBlackText && !isImageMostlyDark(ciInput, ciContext: ciContext) {
+                return CaptureResult(captured: true, visual: .capturedLightSheet(rawImage, drawRect), excelDetected: excelCell)
+            }
+
+            guard let invertFilter = CIFilter(name: "CIColorInvert") else {
+                return CaptureResult(captured: true, visual: .deniedOrFailed("CIColorInvert unavailable"), excelDetected: excelCell)
+            }
+            invertFilter.setValue(ciInput, forKey: kCIInputImageKey)
+            guard let invertedCI = invertFilter.outputImage,
+                  let outCG = ciContext.createCGImage(invertedCI, from: invertedCI.extent) else {
+                return CaptureResult(captured: true, visual: .deniedOrFailed("CoreImage render failed"), excelDetected: excelCell)
+            }
+
+            return CaptureResult(captured: true, visual: .inverted(outCG, drawRect), excelDetected: excelCell)
         } catch {
             return CaptureResult(
-                visual: .deniedOrFailed("Screen Recording denied — toggle Cruxbeam in System Settings"),
+                visual: .deniedOrFailed(
+                    CGPreflightScreenCaptureAccess()
+                        ? "Screen capture failed — retrying"
+                        : "Screen Recording denied — toggle Cruxbeam in System Settings"
+                ),
                 excelDetected: nil
             )
         }

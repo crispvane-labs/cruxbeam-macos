@@ -59,11 +59,13 @@ final class GlobalHotkeyManager {
         )
     }
 
-    /// Synchronizes active Carbon global hotkeys with the user's `CrosshairSettings.shortcutMappings`.
-    /// When `shortcutMappings` is empty (the default), zero hotkeys are registered.
-    func sync(with settings: CrosshairSettings) {
+    /// Synchronizes active Carbon global hotkeys with `settings.shortcutMappings`.
+    /// Returns the set of actions whose global hotkey macOS refused to register.
+    @discardableResult
+    func sync(with settings: CrosshairSettings) -> Set<ShortcutAction> {
         unregisterAllHotKeys()
         installHandlerIfNeeded()
+        var rejected: Set<ShortcutAction> = []
 
         for action in ShortcutAction.allCases where action.scope == .globalAndMenu {
             guard let binding = settings.shortcut(for: action), binding.isValidShortcut else {
@@ -75,7 +77,7 @@ final class GlobalHotkeyManager {
             if binding.control { carbonMods |= UInt32(controlKey) }
             if binding.shift { carbonMods |= UInt32(shiftKey) }
 
-            let hotKeyID = EventHotKeyID(signature: OSType(0x43525842), id: action.hotKeyNumericID) // 'CRXB'
+            let hotKeyID = EventHotKeyID(signature: OSType(0x43525842), id: action.hotKeyNumericID)
             var ref: EventHotKeyRef?
             let err = RegisterEventHotKey(
                 UInt32(binding.keyCode),
@@ -87,8 +89,11 @@ final class GlobalHotkeyManager {
             )
             if err == noErr, let validRef = ref {
                 registeredHotKeys[action.hotKeyNumericID] = (validRef, action)
+            } else {
+                rejected.insert(action)
             }
         }
+        return rejected
     }
 
     private func unregisterAllHotKeys() {

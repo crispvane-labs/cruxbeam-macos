@@ -1,6 +1,7 @@
 import AppKit
 import CruxbeamCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @Environment(\.colorScheme) private var colorScheme
@@ -12,6 +13,14 @@ struct SettingsView: View {
 
     private var textColor: Color {
         colorScheme == .dark ? .white : .black
+    }
+
+    private var preferredColorScheme: ColorScheme? {
+        switch appState.settings.appearanceMode {
+        case .auto: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
     }
 
     private var shortcutSummaryText: String {
@@ -40,6 +49,7 @@ struct SettingsView: View {
         .frame(minWidth: 420, idealWidth: 460, minHeight: 620)
         .background(windowBackground.ignoresSafeArea())
         .foregroundStyle(textColor)
+        .preferredColorScheme(preferredColorScheme)
         .onAppear {
             appState.refreshAccessibilityStatus()
         }
@@ -94,7 +104,7 @@ struct SettingsView: View {
                 VStack(spacing: 8) {
                     ForEach(appState.settings.trackedApps) { app in
                         HStack(spacing: 10) {
-                            Image(nsImage: NSWorkspace.shared.icon(forFile: app.bundlePath))
+                            Image(nsImage: icon(for: app))
                                 .resizable()
                                 .frame(width: 24, height: 24)
                             VStack(alignment: .leading, spacing: 2) {
@@ -114,6 +124,7 @@ struct SettingsView: View {
                                 ) {
                                     appState.settings.toggleApp(bundleIdentifier: app.id)
                                 }
+                                .accessibilityLabel("\(app.displayName): \(app.isEnabled ? "Enabled" : "Paused")")
                             } else {
                                 MonochromeButton(
                                     title: "Inactive",
@@ -122,6 +133,7 @@ struct SettingsView: View {
                                 ) {
                                     appState.statusMessage = "\(app.displayName) is not a spreadsheet app and cannot be activated."
                                 }
+                                .accessibilityLabel("\(app.displayName): Non-spreadsheet inactive")
                             }
                             MonochromeButton(
                                 title: "Remove",
@@ -130,6 +142,7 @@ struct SettingsView: View {
                             ) {
                                 appState.settings.removeApp(bundleIdentifier: app.id)
                             }
+                            .accessibilityLabel("Remove \(app.displayName)")
                         }
                         .padding(10)
                         .overlay(
@@ -140,6 +153,16 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+
+    private func icon(for app: TrackedApp) -> NSImage {
+        if !app.bundlePath.isEmpty {
+            return NSWorkspace.shared.icon(forFile: app.bundlePath)
+        }
+        if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app.id) {
+            return NSWorkspace.shared.icon(forFile: appURL.path)
+        }
+        return NSWorkspace.shared.icon(for: .application)
     }
 
     private func roleSubtitle(for app: TrackedApp) -> String {

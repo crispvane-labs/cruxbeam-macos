@@ -37,27 +37,23 @@ final class CruxbeamAppDelegate: NSObject, NSApplicationDelegate {
 
         buildAlphabetizedMenuBar()
         setupStatusBarItem()
-        hotkeyManager?.sync(with: appState.settings)
+        syncHotkeys()
 
+        // `@Published` emits on willSet; hop so menus and hotkeys read the newly mutated value.
         appState.$settings
-            .sink { [weak self] updatedSettings in
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
                 guard let self else { return }
-                self.hotkeyManager?.sync(with: updatedSettings)
+                self.syncHotkeys()
                 self.buildAlphabetizedMenuBar()
                 self.refreshStatusBarMenu()
             }
             .store(in: &cancellables)
 
         appState.$isRecordingShortcut
-            .sink { [weak self] isRecording in
-                guard let self else { return }
-                if isRecording {
-                    // Temporarily suspend global Carbon hotkeys while recording a new shortcut
-                    // so an existing global binding can be cleanly reassigned without firing!
-                    self.hotkeyManager?.sync(with: .default)
-                } else {
-                    self.hotkeyManager?.sync(with: self.appState.settings)
-                }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.syncHotkeys()
             }
             .store(in: &cancellables)
 
@@ -68,6 +64,18 @@ final class CruxbeamAppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         hotkeyManager?.unregister()
         crosshairController?.stop()
+    }
+
+    private func syncHotkeys() {
+        guard let hotkeyManager else { return }
+        guard !appState.isRecordingShortcut else {
+            hotkeyManager.sync(with: .default)
+            return
+        }
+        let rejected = hotkeyManager.sync(with: appState.settings)
+        if appState.rejectedShortcuts != rejected {
+            appState.rejectedShortcuts = rejected
+        }
     }
 
     private func setupStatusBarItem() {
@@ -264,7 +272,7 @@ final class CruxbeamAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func openHelpWindow(topic: HelpTopic?) {
-        let controller = NSHostingController(rootView: HelpWindowView(initialTopic: topic))
+        let controller = NSHostingController(rootView: HelpWindowView(appState: appState, initialTopic: topic))
         if let existing = helpWindow {
             existing.contentViewController = controller
             existing.title = topic?.title ?? "Cruxbeam Help"
@@ -300,22 +308,20 @@ final class CruxbeamAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func showAboutPanel() {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.6.0"
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationName: "Cruxbeam",
-            .applicationVersion: "0.5.0",
+            .applicationVersion: version,
             .credits: NSAttributedString(
                 string: "Crosshair Highlighter for macOS Spreadsheet Apps.\nZero-PII local-first utility. Not affiliated with Microsoft Corporation or Apple Inc."
             )
         ])
     }
 
-    /// Builds top-level menu bar: OS-mandatory `Cruxbeam` (with `About Cruxbeam`),
-    /// followed strictly alphabetically by `Edit`, `File`, `Help`, `Settings`, `View`, `Window`.
-    /// ZERO shortcut keys are assigned to any menu item by default; only user mappings from Shortcut Mapping apply.
     private func buildAlphabetizedMenuBar() {
         let mainMenu = NSMenu()
 
-        // 1. OS-mandatory App Menu (contains About Cruxbeam)
+        // 1. OS-mandatory App Menu
         let appItem = NSMenuItem()
         let appMenu = NSMenu(title: "Cruxbeam")
         let aboutItem = NSMenuItem(title: "About Cruxbeam", action: #selector(showAboutPanel), keyEquivalent: "")
@@ -356,7 +362,7 @@ final class CruxbeamAppDelegate: NSObject, NSApplicationDelegate {
         fileItem.submenu = fileMenu
         mainMenu.addItem(fileItem)
 
-        // 4. Help (Search Help fixed at top, then 5 alphabetized items; no About; no Search Operator items)
+        // 4. Help
         let helpItem = NSMenuItem()
         let helpMenu = NSMenu(title: "Help")
         let searchHelpItem = NSMenuItem(title: "Search Help", action: #selector(openSearchHelp), keyEquivalent: "")
@@ -371,7 +377,7 @@ final class CruxbeamAppDelegate: NSObject, NSApplicationDelegate {
         helpItem.submenu = helpMenu
         mainMenu.addItem(helpItem)
 
-        // 5. Settings (contains Open Settings Window, Shortcut Mapping, Switch Light/Dark modes, and mappable actions)
+        // 5. Settings
         let settingsItem = NSMenuItem()
         let settingsMenu = NSMenu(title: "Settings")
 
