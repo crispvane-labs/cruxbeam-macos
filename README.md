@@ -1,6 +1,6 @@
 # Cruxbeam for macOS
 
-**Cruxbeam for macOS** (`v0.6.0`) is a native Swift 6.4 Direct Notarized macOS utility that highlights the active row and column in a non-destructive `+` crosshair across user-selected macOS spreadsheet apps (such as **Microsoft Excel** and **Apple Numbers**).
+**Cruxbeam for macOS** (`v0.6.1`) is a native Swift 6.4 Direct Notarized macOS utility that highlights the active row and column in a non-destructive `+` crosshair across user-selected macOS spreadsheet apps (such as **Microsoft Excel** and **Apple Numbers**).
 
 ## Key Capabilities
 - **Single Foreground Spreadsheet Exclusivity:** Active strictly in **spreadsheet apps only** (non-spreadsheet apps remain inactive even if added in the `+` app picker; multi-document office suites require positive spreadsheet window evidence), active in **only one app at a time** (the single active foreground spreadsheet app), and active in **only the single active foreground spreadsheet document window** (excluding template choosers, home galleries, dialogs, background windows, and blank unclicked spreadsheets).

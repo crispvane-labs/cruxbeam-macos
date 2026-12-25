@@ -3,8 +3,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="Cruxbeam"
-VERSION="0.6.0"
-BUILD_NUMBER="11"
+VERSION="0.6.1"
+BUILD_NUMBER="12"
 DIST_DIR="$ROOT/dist"
 APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
 ADHOC_ONLY=0
