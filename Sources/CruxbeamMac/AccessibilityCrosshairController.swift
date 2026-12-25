@@ -12,10 +12,12 @@ final class AccessibilityCrosshairController {
     private var workspaceObservers: [NSObjectProtocol] = []
     private var mouseMonitor: Any?
     private var keyboardMonitor: Any?
+    private var standbyClickMonitor: Any?
     private var axObserver: AXObserver?
     private var observedPID: pid_t = 0
     private var refreshScheduled = false
     private var heartbeatTimer: Timer?
+    private var activeTimerInterval: TimeInterval?
 
     private var interactionState = WindowInteractionState()
     private var pendingClick: (point: CGPoint, windowID: CGWindowID?, time: CFAbsoluteTime)?
@@ -44,8 +46,10 @@ final class AccessibilityCrosshairController {
                 }
             } else {
                 let permitted = CGPreflightScreenCaptureAccess()
-                self.appState.screenCaptureTrusted = permitted
-                self.appState.diagnosticLine = note
+                if self.appState.screenCaptureTrusted != permitted {
+                    self.appState.screenCaptureTrusted = permitted
+                }
+                self.appState.setDiagnosticLineIfChanged(note)
                 if permitted {
                     self.lastRenderedStateHash = ""
                 }
@@ -75,6 +79,17 @@ final class AccessibilityCrosshairController {
         }
         workspaceObservers.append(activateToken)
 
+        let launchToken = nc.addObserver(
+            forName: NSWorkspace.didLaunchApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.reconcileFrontmostApp()
+            }
+        }
+        workspaceObservers.append(launchToken)
+
         let terminateToken = nc.addObserver(
             forName: NSWorkspace.didTerminateApplicationNotification,
             object: nil,
@@ -92,27 +107,74 @@ final class AccessibilityCrosshairController {
         }
         workspaceObservers.append(terminateToken)
 
-        heartbeatTimer = Timer.scheduledTimer(withTimeInterval: 0.20, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.heartbeatTick()
-            }
-        }
-
         reconcileFrontmostApp()
     }
 
     func stop() {
-        heartbeatTimer?.invalidate()
-        heartbeatTimer = nil
+        stopHeartbeatTimer()
         detachAXObserver()
         detachEventMonitors()
+        detachStandbyClickMonitor()
         restoreEnhancedUserInterface()
         for token in workspaceObservers {
             NSWorkspace.shared.notificationCenter.removeObserver(token)
         }
         workspaceObservers.removeAll()
-        appState.activeForegroundBundleID = nil
+        if appState.activeForegroundBundleID != nil {
+            appState.activeForegroundBundleID = nil
+        }
         panel.hideOverlay()
+    }
+
+    private func stopHeartbeatTimer() {
+        heartbeatTimer?.invalidate()
+        heartbeatTimer = nil
+        activeTimerInterval = nil
+    }
+
+    private func configureRuntimeMode(_ mode: TrackingRuntimeMode) {
+        if activeTimerInterval != mode.heartbeatInterval {
+            stopHeartbeatTimer()
+            if let interval = mode.heartbeatInterval {
+                let timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        self?.heartbeatTick()
+                    }
+                }
+                timer.tolerance = interval >= 1.0 ? 0.75 : 0.04
+                heartbeatTimer = timer
+                activeTimerInterval = interval
+            }
+        }
+
+        if mode.attachesFullSpreadsheetMonitors {
+            detachStandbyClickMonitor()
+            attachEventMonitors()
+        } else if mode.attachesStandbyClickMonitor {
+            detachEventMonitors()
+            attachStandbyClickMonitor()
+        } else {
+            detachEventMonitors()
+            detachStandbyClickMonitor()
+        }
+    }
+
+    private func currentRuntimeMode(accessibilityTrusted: Bool) -> TrackingRuntimeMode {
+        let front = NSWorkspace.shared.frontmostApplication
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let isOwnFront = front?.processIdentifier == ownPID
+        let frontBundleID = (front?.isActive == true) ? front?.bundleIdentifier : nil
+        let runningIDs = NSWorkspace.shared.runningApplications.compactMap { app -> String? in
+            guard app.processIdentifier != ownPID else { return nil }
+            return app.bundleIdentifier
+        }
+        return TrackingRuntimePolicy.resolve(
+            settings: appState.settings,
+            accessibilityTrusted: accessibilityTrusted,
+            frontmostBundleID: frontBundleID,
+            isOwnProcessFrontmost: isOwnFront,
+            runningBundleIDs: runningIDs
+        )
     }
 
     /// Strictly resolves the ONE foreground active spreadsheet app (or `nil` if any other app is foreground).
@@ -129,19 +191,14 @@ final class AccessibilityCrosshairController {
 
     private func heartbeatTick() {
         let axTrusted = AXIsProcessTrusted()
-        let scPreflight = CGPreflightScreenCaptureAccess()
         if appState.accessibilityTrusted != axTrusted {
             appState.accessibilityTrusted = axTrusted
-        }
-        if scPreflight && !appState.screenCaptureTrusted && latestCaptureNote == "Idle" {
-            appState.screenCaptureTrusted = true
+            reconcileFrontmostApp()
+            return
         }
 
-        if appState.settings.enabled && axTrusted {
-            attachEventMonitors()
-        } else {
-            detachEventMonitors()
-        }
+        let mode = currentRuntimeMode(accessibilityTrusted: axTrusted)
+        configureRuntimeMode(mode)
 
         guard axTrusted, let front = singleForegroundSpreadsheetApp() else {
             if appState.activeForegroundBundleID != nil {
@@ -152,6 +209,10 @@ final class AccessibilityCrosshairController {
                 panel.hideOverlay()
             }
             return
+        }
+
+        if !appState.screenCaptureTrusted && latestCaptureNote == "Idle" && CGPreflightScreenCaptureAccess() {
+            appState.screenCaptureTrusted = true
         }
 
         if appState.activeForegroundBundleID != front.bundleIdentifier {
@@ -167,35 +228,50 @@ final class AccessibilityCrosshairController {
 
     private func reconcileFrontmostApp() {
         let trusted = AXIsProcessTrusted()
-        appState.accessibilityTrusted = trusted
+        if appState.accessibilityTrusted != trusted {
+            appState.accessibilityTrusted = trusted
+        }
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier {
+            let sc = CGPreflightScreenCaptureAccess()
+            if appState.screenCaptureTrusted != sc {
+                appState.screenCaptureTrusted = sc
+            }
+        }
+
+        let mode = currentRuntimeMode(accessibilityTrusted: trusted)
+        configureRuntimeMode(mode)
 
         guard appState.settings.enabled else {
-            appState.activeForegroundBundleID = nil
+            if appState.activeForegroundBundleID != nil {
+                appState.activeForegroundBundleID = nil
+            }
             pendingClick = nil
             detachAXObserver()
-            detachEventMonitors()
             restoreEnhancedUserInterface()
             panel.hideOverlay()
-            appState.diagnosticLine = "Paused — enable Crosshair to resume."
+            appState.setDiagnosticLineIfChanged("Paused — enable Crosshair to resume.")
             return
         }
 
         guard trusted else {
-            appState.activeForegroundBundleID = nil
+            if appState.activeForegroundBundleID != nil {
+                appState.activeForegroundBundleID = nil
+            }
             pendingClick = nil
             detachAXObserver()
-            detachEventMonitors()
             panel.hideOverlay()
-            appState.diagnosticLine = "Action required: Grant Accessibility permission in System Settings."
+            appState.setDiagnosticLineIfChanged("Action required: Grant Accessibility permission in System Settings.")
             return
         }
 
-        attachEventMonitors()
-
         let now = CFAbsoluteTimeGetCurrent()
         guard let front = singleForegroundSpreadsheetApp() else {
-            appState.activeForegroundBundleID = nil
-            pendingClick = nil
+            if appState.activeForegroundBundleID != nil {
+                appState.activeForegroundBundleID = nil
+            }
+            if let click = pendingClick, (now - click.time) > GridClickPolicy.maximumAge {
+                pendingClick = nil
+            }
             interactionState.activateForegroundApp(pid: nil, now: now)
             detachAXObserver()
             panel.hideOverlay()
@@ -383,6 +459,34 @@ final class AccessibilityCrosshairController {
         }
     }
 
+    /// Lightweight mouse-down-only monitor attached solely while a tracked spreadsheet app is open
+    /// in the background, capturing first-click cell activation without intercepting Spotlight keys or scrolling.
+    private func attachStandbyClickMonitor() {
+        guard standbyClickMonitor == nil else { return }
+        standbyClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] event in
+            guard let clickPoint = event.cgEvent?.location,
+                  let clickedWindowID = Self.spreadsheetWindowID(at: clickPoint) else {
+                return
+            }
+            let clickTime = CFAbsoluteTimeGetCurrent()
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.pendingClick = (clickPoint, clickedWindowID, clickTime)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+                    self?.lastRenderedStateHash = ""
+                    self?.reconcileFrontmostApp()
+                }
+            }
+        }
+    }
+
+    private func detachStandbyClickMonitor() {
+        if let standbyClickMonitor {
+            NSEvent.removeMonitor(standbyClickMonitor)
+            self.standbyClickMonitor = nil
+        }
+    }
+
     private func scheduleRefresh() {
         guard !refreshScheduled else { return }
         refreshScheduled = true
@@ -410,7 +514,7 @@ final class AccessibilityCrosshairController {
         guard let focusedWindow = copyElementAttribute(appElement, kAXFocusedWindowAttribute as CFString),
               let winRect = copyRect(focusedWindow) else {
             panel.hideOverlay()
-            appState.diagnosticLine = "\(appName): No active foreground spreadsheet window."
+            appState.setDiagnosticLineIfChanged("\(appName): No active foreground spreadsheet window.")
             return
         }
 
@@ -424,7 +528,7 @@ final class AccessibilityCrosshairController {
             bundleIdentifier: bundleID
         ) else {
             panel.hideOverlay()
-            appState.diagnosticLine = "\(appName): Suppressed on non-sheet window (\(winTitle ?? winSubrole ?? "dialog"))."
+            appState.setDiagnosticLineIfChanged("\(appName): Suppressed on non-sheet window (\(winTitle ?? winSubrole ?? "dialog")).")
             return
         }
 
@@ -432,7 +536,7 @@ final class AccessibilityCrosshairController {
         guard let frontmostWinID = frontmostLayerZeroWindowID(forPID: pid, matchingRect: winRect),
               frontmostWinID != 0 else {
             panel.hideOverlay()
-            appState.diagnosticLine = "\(appName): Waiting for single active foreground document window."
+            appState.setDiagnosticLineIfChanged("\(appName): Waiting for single active foreground document window.")
             return
         }
 

@@ -291,4 +291,76 @@ final class CruxbeamCoreTests: XCTestCase {
         settings.clearAllShortcuts()
         XCTAssertTrue(settings.shortcutMappings.isEmpty)
     }
+
+    func testTrackingRuntimePolicyStopsTimersAndGlobalMonitorsOutsideSpreadsheets() {
+        var settings = CrosshairSettings.default
+        settings.addOrUpdateApp(.microsoftExcelPreset)
+        settings.addOrUpdateApp(.appleNumbersPreset)
+
+        // 1. No spreadsheet running -> completely dormant (zero timers, zero global monitors)
+        let dormant = TrackingRuntimePolicy.resolve(
+            settings: settings,
+            accessibilityTrusted: true,
+            frontmostBundleID: "com.google.Chrome",
+            isOwnProcessFrontmost: false,
+            runningBundleIDs: ["com.google.Chrome", "com.apple.Spotlight"]
+        )
+        XCTAssertEqual(dormant, .dormantNoSpreadsheetRunning)
+        XCTAssertNil(dormant.heartbeatInterval)
+        XCTAssertFalse(dormant.attachesFullSpreadsheetMonitors)
+        XCTAssertFalse(dormant.attachesStandbyClickMonitor)
+
+        // 2. Excel running in background while Chrome/Spotlight is frontmost -> standby click-only (zero timers, zero keyboard/scroll monitors)
+        let standby = TrackingRuntimePolicy.resolve(
+            settings: settings,
+            accessibilityTrusted: true,
+            frontmostBundleID: "com.google.Chrome",
+            isOwnProcessFrontmost: false,
+            runningBundleIDs: ["com.google.Chrome", "com.microsoft.Excel"]
+        )
+        XCTAssertEqual(standby, .standbySpreadsheetRunning)
+        XCTAssertNil(standby.heartbeatInterval)
+        XCTAssertFalse(standby.attachesFullSpreadsheetMonitors)
+        XCTAssertTrue(standby.attachesStandbyClickMonitor)
+
+        // 3. Excel is frontmost -> full 0.20s (5 Hz) active tracking & keyboard/mouse/scroll monitors
+        let active = TrackingRuntimePolicy.resolve(
+            settings: settings,
+            accessibilityTrusted: true,
+            frontmostBundleID: "com.microsoft.Excel",
+            isOwnProcessFrontmost: false,
+            runningBundleIDs: ["com.google.Chrome", "com.microsoft.Excel"]
+        )
+        XCTAssertEqual(active, .activeSpreadsheetFrontmost)
+        XCTAssertEqual(active.heartbeatInterval, 0.20)
+        XCTAssertTrue(active.attachesFullSpreadsheetMonitors)
+        XCTAssertFalse(active.attachesStandbyClickMonitor)
+
+        // 4. Accessibility not yet trusted -> low-frequency 3.0s trust poll only, zero monitors
+        let untrusted = TrackingRuntimePolicy.resolve(
+            settings: settings,
+            accessibilityTrusted: false,
+            frontmostBundleID: "com.microsoft.Excel",
+            isOwnProcessFrontmost: false,
+            runningBundleIDs: ["com.microsoft.Excel"]
+        )
+        XCTAssertEqual(untrusted, .awaitingAccessibility)
+        XCTAssertEqual(untrusted.heartbeatInterval, 3.0)
+        XCTAssertFalse(untrusted.attachesFullSpreadsheetMonitors)
+        XCTAssertFalse(untrusted.attachesStandbyClickMonitor)
+
+        // 5. User paused Crosshair -> disabled (zero timers, zero monitors)
+        settings.enabled = false
+        let disabled = TrackingRuntimePolicy.resolve(
+            settings: settings,
+            accessibilityTrusted: true,
+            frontmostBundleID: "com.microsoft.Excel",
+            isOwnProcessFrontmost: false,
+            runningBundleIDs: ["com.microsoft.Excel"]
+        )
+        XCTAssertEqual(disabled, .disabled)
+        XCTAssertNil(disabled.heartbeatInterval)
+        XCTAssertFalse(disabled.attachesFullSpreadsheetMonitors)
+        XCTAssertFalse(disabled.attachesStandbyClickMonitor)
+    }
 }

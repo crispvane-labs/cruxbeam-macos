@@ -619,3 +619,55 @@ public enum ButtonLabelFormatter {
         return isSelected ? "✓ \(clean)" : clean
     }
 }
+
+/// Governs Cruxbeam's runtime timer and global input monitor footprint so non-spreadsheet
+/// macOS usage (Spotlight typing, browser scrolling, coding) incurs zero 5 Hz polling and
+/// zero global keyboard or scroll-wheel interception.
+public enum TrackingRuntimeMode: String, Equatable, Sendable {
+    case disabled
+    case awaitingAccessibility
+    case dormantNoSpreadsheetRunning
+    case standbySpreadsheetRunning
+    case activeSpreadsheetFrontmost
+
+    public var heartbeatInterval: TimeInterval? {
+        switch self {
+        case .disabled, .dormantNoSpreadsheetRunning, .standbySpreadsheetRunning:
+            return nil
+        case .awaitingAccessibility:
+            return 3.0
+        case .activeSpreadsheetFrontmost:
+            return 0.20
+        }
+    }
+
+    public var attachesFullSpreadsheetMonitors: Bool {
+        self == .activeSpreadsheetFrontmost
+    }
+
+    public var attachesStandbyClickMonitor: Bool {
+        self == .standbySpreadsheetRunning
+    }
+}
+
+public enum TrackingRuntimePolicy {
+    public static func resolve(
+        settings: CrosshairSettings,
+        accessibilityTrusted: Bool,
+        frontmostBundleID: String?,
+        isOwnProcessFrontmost: Bool,
+        runningBundleIDs: [String]
+    ) -> TrackingRuntimeMode {
+        guard settings.enabled else {
+            return .disabled
+        }
+        guard accessibilityTrusted else {
+            return .awaitingAccessibility
+        }
+        if !isOwnProcessFrontmost, settings.isTracking(bundleIdentifier: frontmostBundleID) {
+            return .activeSpreadsheetFrontmost
+        }
+        let anyTrackedRunning = runningBundleIDs.contains { settings.isTracking(bundleIdentifier: $0) }
+        return anyTrackedRunning ? .standbySpreadsheetRunning : .dormantNoSpreadsheetRunning
+    }
+}

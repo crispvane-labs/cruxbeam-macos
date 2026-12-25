@@ -41,8 +41,20 @@ final class AppState: ObservableObject {
     }
 
     func refreshAccessibilityStatus() {
-        accessibilityTrusted = AXIsProcessTrusted()
-        screenCaptureTrusted = CGPreflightScreenCaptureAccess()
+        let ax = AXIsProcessTrusted()
+        let sc = CGPreflightScreenCaptureAccess()
+        if accessibilityTrusted != ax {
+            accessibilityTrusted = ax
+        }
+        if screenCaptureTrusted != sc {
+            screenCaptureTrusted = sc
+        }
+    }
+
+    func setDiagnosticLineIfChanged(_ line: String) {
+        if diagnosticLine != line {
+            diagnosticLine = line
+        }
     }
 
     func openScreenRecordingSettings() {
